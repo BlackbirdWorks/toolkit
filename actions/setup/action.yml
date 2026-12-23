@@ -1,0 +1,42 @@
+name: Setup BlackbirdWorks Toolkit
+description: Install the BlackbirdWorks toolkit CLI onto PATH and optionally run a subcommand.
+
+inputs:
+  version:
+    description: Release tag (e.g. v0.1.0) or "source" to build from this checkout.
+    required: false
+    default: ""
+  args:
+    description: Optional whitespace-separated arguments to pass to toolkit.
+    required: false
+    default: ""
+
+outputs:
+  bin:
+    description: Absolute path to the installed toolkit binary.
+    value: ${{ steps.install.outputs.bin }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      name: Install toolkit
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+        WRITE_BIN_OUTPUT: "1"
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - name: Run toolkit
+      if: inputs.args != ''
+      shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        TOOLKIT_ARGS: ${{ inputs.args }}
+      run: |
+        set -euo pipefail
+        set -f
+        read -r -a argv <<< "$TOOLKIT_ARGS"
+        "$TOOLKIT_BIN" "${argv[@]}"

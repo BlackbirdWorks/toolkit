@@ -8,6 +8,11 @@
 *.so
 *.dylib
 
+# Build output directories
+bin/
+dist/
+out/
+
 # Test binary, built with `go test -c`
 *.test
 

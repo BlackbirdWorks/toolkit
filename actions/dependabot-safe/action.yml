@@ -1,0 +1,41 @@
+name: Dependabot Safe Check
+description: Check whether all updates in Dependabot metadata JSON are safe semver updates (fails closed).
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  dependencies-json:
+    description: JSON array from dependabot/fetch-metadata updated-dependencies-json.
+    required: true
+  allowed:
+    description: Comma-separated allowed updateType values.
+    required: false
+    default: "version-update:semver-patch,version-update:semver-minor"
+
+outputs:
+  safe:
+    description: '"true" if all updates are allowed, "false" otherwise.'
+    value: ${{ steps.run.outputs.safe }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - id: run
+      shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        DEPENDENCIES_JSON: ${{ inputs.dependencies-json }}
+        ALLOWED: ${{ inputs.allowed }}
+      run: |
+        set -euo pipefail
+        "$TOOLKIT_BIN" dependabot safe --allowed "$ALLOWED"
