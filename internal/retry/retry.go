@@ -25,14 +25,18 @@ func (c *Cmd) Run(rt *runtime.Runtime) error {
 	if c.Attempts < 1 {
 		return &runtime.ExitError{Code: runtime.ExitUsage, Err: errors.New("--attempts must be >= 1")}
 	}
-	if len(c.Command) == 0 {
+	cmdArgs := c.Command
+	if len(cmdArgs) > 0 && cmdArgs[0] == "--" {
+		cmdArgs = cmdArgs[1:]
+	}
+	if len(cmdArgs) == 0 {
 		return &runtime.ExitError{Code: runtime.ExitUsage, Err: errors.New("missing command to execute")}
 	}
 
 	lastCode := runtime.ExitFailure
 	var lastErr error
 	for attempt := 1; attempt <= c.Attempts; attempt++ {
-		cmd := exec.CommandContext(rt.Ctx, c.Command[0], c.Command[1:]...)
+		cmd := exec.CommandContext(rt.Ctx, cmdArgs[0], cmdArgs[1:]...)
 		cmd.Stdin = rt.Stdin
 		cmd.Stdout = rt.Stdout
 		cmd.Stderr = rt.Stderr
@@ -48,6 +52,7 @@ func (c *Cmd) Run(rt *runtime.Runtime) error {
 			lastCode = exitErr.ExitCode()
 		} else {
 			lastCode = runtime.ExitFailure
+			_, _ = fmt.Fprintf(rt.Stderr, "retry: %v\n", err)
 		}
 		if attempt < c.Attempts {
 			delay := ComputeDelay(c.Pause, c.Backoff, attempt)

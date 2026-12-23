@@ -47,6 +47,7 @@ func TestRetryCmd(t *testing.T) {
 		buildCmd     func(dir string) retry.Cmd
 		wantErr      bool
 		wantExitCode int
+		wantStderr   string
 	}{
 		{
 			name: "succeeds on second attempt",
@@ -57,6 +58,17 @@ func TestRetryCmd(t *testing.T) {
 					Pause:    time.Millisecond,
 					Backoff:  "fixed",
 					Command:  []string{"bash", "-c", `test "$RETRY_ATTEMPT" -eq 2 && echo ok > "$1"`, "_", marker},
+				}
+			},
+		},
+		{
+			name: "strips leading double-dash separator",
+			buildCmd: func(_ string) retry.Cmd {
+				return retry.Cmd{
+					Attempts: 1,
+					Pause:    time.Millisecond,
+					Backoff:  "linear",
+					Command:  []string{"--", "bash", "-c", "exit 0"},
 				}
 			},
 		},
@@ -89,20 +101,46 @@ func TestRetryCmd(t *testing.T) {
 			wantErr:      true,
 			wantExitCode: runtime.ExitUsage,
 		},
+		{
+			name: "rejects bare double-dash separator",
+			buildCmd: func(_ string) retry.Cmd {
+				return retry.Cmd{Attempts: 1, Command: []string{"--"}}
+			},
+			wantErr:      true,
+			wantExitCode: runtime.ExitUsage,
+		},
+		{
+			name: "logs exec error to stderr when binary is missing",
+			buildCmd: func(_ string) retry.Cmd {
+				return retry.Cmd{
+					Attempts: 1,
+					Pause:    time.Millisecond,
+					Backoff:  "linear",
+					Command:  []string{"--", "/nonexistent-toolkit-retry-bin"},
+				}
+			},
+			wantErr:      true,
+			wantExitCode: runtime.ExitFailure,
+			wantStderr:   "retry:",
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			var stderr bytes.Buffer
 			rt := &runtime.Runtime{
 				Ctx:    context.Background(),
 				Stdin:  &bytes.Buffer{},
 				Stdout: &bytes.Buffer{},
-				Stderr: &bytes.Buffer{},
+				Stderr: &stderr,
 			}
 			cmd := tc.buildCmd(t.TempDir())
 			err := cmd.Run(rt)
+			if tc.wantStderr != "" {
+				assert.Contains(t, stderr.String(), tc.wantStderr)
+			}
 			if tc.wantErr {
 				require.Error(t, err)
 				assert.Equal(t, tc.wantExitCode, runtime.ExitCodeOf(err))

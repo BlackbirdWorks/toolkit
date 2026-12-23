@@ -437,6 +437,17 @@ func TestRunCmd(t *testing.T) {
 			wantErr:      true,
 			wantExitCode: runtime.ExitFailure,
 		},
+		{
+			name: "go custom go-cmd is invoked",
+			setup: func(t *testing.T, dir string) fuzz.RunCmd {
+				t.Helper()
+				writeFile(t, dir, "go.mod", "module example.com/cf\n\ngo 1.24\n")
+				writeFile(t, dir, "p/p_test.go", "package p\n")
+				fakeGo := writeFakeScript(t, dir, "fake-go", "case \"$*\" in *-list*) echo FuzzCustom ;; *) echo \"custom-go-ran $*\" ;; esac\n")
+				return fuzz.RunCmd{Lang: "go", Module: ".", TargetDir: "./p", FuzzTime: "1x", GoCmd: fakeGo, Dir: dir}
+			},
+			wantStdoutAll: []string{"FuzzCustom", "custom-go-ran"},
+		},
 	}
 
 	for _, tc := range tests {

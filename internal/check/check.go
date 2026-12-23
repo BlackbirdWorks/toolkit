@@ -46,7 +46,7 @@ func (c *GoSumCmd) Run(rt *runtime.Runtime) error {
 		}
 		if d.IsDir() {
 			switch d.Name() {
-			case ".git", "node_modules", "vendor":
+			case ".git", "node_modules":
 				if p != c.Dir {
 					return filepath.SkipDir
 				}

@@ -90,15 +90,20 @@ func TestGoSumCmd(t *testing.T) {
 			wantStdout: "OK: 1 go.sum file(s) validated",
 		},
 		{
-			name: "skips git vendor and node_modules directories",
+			name: "skips git and node_modules directories",
 			files: map[string]string{
 				"go.sum":                  validLine,
 				".git/go.sum":             "bad\n",
-				"vendor/go.sum":           "bad\n",
 				"node_modules/pkg/go.sum": "bad\n",
 				"submodule/go.sum":        validMod,
 			},
 			wantStdout: "OK: 2 go.sum file(s) validated",
+		},
+		{
+			name:       "validates vendor go.sum and fails on bad line",
+			files:      map[string]string{"vendor/go.sum": "bad\n"},
+			wantErr:    true,
+			wantStderr: "vendor/go.sum",
 		},
 		{
 			name:       "invalid line fails with annotation",

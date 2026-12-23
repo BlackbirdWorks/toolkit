@@ -42,6 +42,7 @@ type RunCmd struct {
 	Module      string `default:"." help:"Go module directory (for Go)." name:"module"`
 	TargetDir   string `help:"Go package directory relative to module (e.g. ./internal/cache)." name:"target-dir"`
 	FuzzTime    string `default:"10s" env:"FUZZTIME" help:"Go fuzz duration (e.g. 10s)." name:"fuzztime"`
+	GoCmd       string `default:"go" env:"GOCMD" help:"Go executable to invoke (for Go)." name:"go-cmd"`
 	Target      string `help:"Rust fuzz target name (empty = run all targets)." name:"target"`
 	Seconds     int    `default:"10" help:"Rust fuzz duration in seconds." name:"seconds"`
 	MaxLen      int    `default:"4096" env:"FUZZ_MAX_LEN" help:"Rust libFuzzer max_len." name:"max-len"`
@@ -149,9 +150,13 @@ func (c *RunCmd) Run(rt *runtime.Runtime) error {
 }
 
 func (c *RunCmd) runGo(rt *runtime.Runtime) error {
+	goCmd := c.GoCmd
+	if goCmd == "" {
+		goCmd = "go"
+	}
 	if c.TargetDir != "" {
 		modDir := filepath.Join(c.Dir, filepath.FromSlash(c.Module))
-		return runGoFuzzDir(rt, modDir, c.Module, c.TargetDir, c.FuzzTime)
+		return runGoFuzzDir(rt, goCmd, modDir, c.Module, c.TargetDir, c.FuzzTime)
 	}
 	dirs, err := DiscoverGoFuzz(c.Dir, nil)
 	if err != nil {
@@ -162,15 +167,15 @@ func (c *RunCmd) runGo(rt *runtime.Runtime) error {
 	}
 	for _, d := range dirs {
 		modDir := filepath.Join(c.Dir, filepath.FromSlash(d.Module))
-		if err := runGoFuzzDir(rt, modDir, d.Module, d.Dir, c.FuzzTime); err != nil {
+		if err := runGoFuzzDir(rt, goCmd, modDir, d.Module, d.Dir, c.FuzzTime); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func runGoFuzzDir(rt *runtime.Runtime, modDir, modLabel, pkgDir, fuzzTime string) error {
-	listCmd := exec.CommandContext(rt.Ctx, "go", "test", pkgDir, "-list", "^Fuzz")
+func runGoFuzzDir(rt *runtime.Runtime, goCmd, modDir, modLabel, pkgDir, fuzzTime string) error {
+	listCmd := exec.CommandContext(rt.Ctx, goCmd, "test", pkgDir, "-list", "^Fuzz")
 	listCmd.Dir = modDir
 	out, err := listCmd.Output()
 	if err != nil {
@@ -186,7 +191,7 @@ func runGoFuzzDir(rt *runtime.Runtime, modDir, modLabel, pkgDir, fuzzTime string
 	}
 	for _, name := range names {
 		_, _ = fmt.Fprintf(rt.Stdout, "-> %s %s %s (%s)\n", modLabel, pkgDir, name, fuzzTime)
-		runCmd := exec.CommandContext(rt.Ctx, "go", "test", "-run=^$", "-fuzz=^"+name+"$", "-fuzztime="+fuzzTime, pkgDir)
+		runCmd := exec.CommandContext(rt.Ctx, goCmd, "test", "-run=^$", "-fuzz=^"+name+"$", "-fuzztime="+fuzzTime, pkgDir)
 		runCmd.Dir = modDir
 		runCmd.Stdout = rt.Stdout
 		runCmd.Stderr = rt.Stderr

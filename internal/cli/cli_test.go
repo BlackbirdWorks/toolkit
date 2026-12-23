@@ -157,6 +157,15 @@ func TestCLI(t *testing.T) {
 			wantStderrAll: []string{"toolkit:"},
 		},
 		{
+			name:          "dispatches retry with double-dash separator and command flags",
+			ctx:           context.Background(),
+			args:          []string{"retry", "--attempts", "1", "--pause", "1ms", "--backoff", "linear", "--", "sh", "-c", "echo retry-ok"},
+			lookupEnv:     noEnv,
+			build:         fullBuild,
+			wantCode:      runtime.ExitOK,
+			wantStdoutAll: []string{"retry-ok\n"},
+		},
+		{
 			name:       "nil ctx streams and lookupEnv handled safely",
 			args:       []string{"--version"},
 			nilStreams: true,
