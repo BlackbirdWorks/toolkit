@@ -1,0 +1,111 @@
+name: Go Test/Package Sharding
+description: Partition Go packages or Test* functions deterministically across CI matrix shards.
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  mode:
+    description: Sharding mode ("packages" or "tests").
+    required: false
+    default: "packages"
+  strategy:
+    description: Package sharding strategy ("round-robin" or "loc").
+    required: false
+    default: "round-robin"
+  index:
+    description: 0-based shard index.
+    required: false
+    default: "0"
+  total:
+    description: Total number of shards.
+    required: true
+  check:
+    description: Verify partition completeness instead of printing one shard.
+    required: false
+    default: "false"
+  paths:
+    description: Space-separated package patterns (packages mode) or directories (tests mode).
+    required: false
+    default: "./..."
+  tags:
+    description: Comma-separated build tags.
+    required: false
+    default: ""
+  golangci-config:
+    description: Optional .golangci.yml path to read build-tags from (packages mode).
+    required: false
+    default: ""
+  format:
+    description: Package output format ("import" or "rel").
+    required: false
+    default: "import"
+  emit-coverpkgs:
+    description: Write comma-separated coverpkgs output (packages mode).
+    required: false
+    default: "false"
+  coverpkg-exclude:
+    description: Regex of packages to exclude from coverpkgs.
+    required: false
+    default: ""
+
+outputs:
+  pkgs:
+    value: ${{ steps.run.outputs.pkgs }}
+  coverpkgs:
+    value: ${{ steps.run.outputs.coverpkgs }}
+  pattern:
+    value: ${{ steps.run.outputs.pattern }}
+  count:
+    value: ${{ steps.run.outputs.count }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - id: run
+      shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        MODE: ${{ inputs.mode }}
+        STRATEGY: ${{ inputs.strategy }}
+        INDEX: ${{ inputs.index }}
+        TOTAL: ${{ inputs.total }}
+        CHECK: ${{ inputs.check }}
+        PATHS: ${{ inputs.paths }}
+        TAGS: ${{ inputs.tags }}
+        GOLANGCI_CONFIG: ${{ inputs.golangci-config }}
+        FORMAT: ${{ inputs.format }}
+        EMIT_COVERPKGS: ${{ inputs.emit-coverpkgs }}
+        COVERPKG_EXCLUDE: ${{ inputs.coverpkg-exclude }}
+      run: |
+        set -euo pipefail
+        set -f
+        read -r -a path_arr <<< "$PATHS"
+        if [[ "$MODE" == "tests" ]]; then
+          args=(shard tests --index "$INDEX" --total "$TOTAL")
+          [[ "$CHECK" == "true" ]] && args+=(--check)
+          [[ -n "$TAGS" ]] && args+=(--tags "$TAGS")
+          for p in "${path_arr[@]}"; do
+            args+=(--paths "$p")
+          done
+        else
+          args=(shard packages --strategy "$STRATEGY" --index "$INDEX" --total "$TOTAL" --format "$FORMAT")
+          [[ "$CHECK" == "true" ]] && args+=(--check)
+          [[ -n "$TAGS" ]] && args+=(--tags "$TAGS")
+          [[ -n "$GOLANGCI_CONFIG" ]] && args+=(--golangci-config "$GOLANGCI_CONFIG")
+          [[ "$EMIT_COVERPKGS" == "true" ]] && args+=(--emit-coverpkgs)
+          [[ -n "$COVERPKG_EXCLUDE" ]] && args+=(--coverpkg-exclude "$COVERPKG_EXCLUDE")
+          for p in "${path_arr[@]}"; do
+            args+=(--patterns "$p")
+          done
+        fi
+        "$TOOLKIT_BIN" "${args[@]}"

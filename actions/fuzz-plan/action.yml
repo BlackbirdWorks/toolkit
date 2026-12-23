@@ -1,0 +1,43 @@
+name: Fuzz Plan
+description: Discover Go or Rust fuzz targets and emit a GitHub Actions matrix JSON output.
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  lang:
+    description: Language ("auto", "go", or "rust").
+    required: false
+    default: "auto"
+  fuzz-dir:
+    description: Rust cargo-fuzz directory.
+    required: false
+    default: "fuzz"
+
+outputs:
+  matrix:
+    value: ${{ steps.run.outputs.matrix }}
+  count:
+    value: ${{ steps.run.outputs.count }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - id: run
+      shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        LANG_MODE: ${{ inputs.lang }}
+        FUZZ_DIR: ${{ inputs.fuzz-dir }}
+      run: |
+        set -euo pipefail
+        "$TOOLKIT_BIN" fuzz list --lang "$LANG_MODE" --fuzz-dir "$FUZZ_DIR" --format matrix

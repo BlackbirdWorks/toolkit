@@ -1,0 +1,54 @@
+version: "3"
+
+vars:
+  COVERAGE_MIN: '{{default "90" .COVERAGE_MIN}}'
+  GOLANGCI_LINT_VERSION: v2.16.0
+
+tasks:
+  default:
+    desc: List available tasks
+    silent: true
+    cmds:
+      - task --list
+
+  build:
+    desc: Build bin/toolkit
+    cmds:
+      - mkdir -p bin
+      - go build -trimpath -o bin/toolkit ./cmd/toolkit
+
+  test:
+    desc: Run unit tests with race detector
+    cmds:
+      - go test -race -shuffle=on -count=1 ./...
+
+  coverage:
+    desc: Run race tests with coverage and enforce COVERAGE_MIN using toolkit itself
+    cmds:
+      - go test -race -shuffle=on -count=1 -covermode=atomic -coverprofile=coverage.out ./...
+      - go run ./cmd/toolkit coverage report coverage.out --min-line {{.COVERAGE_MIN}}
+
+  lint-install:
+    desc: Install pinned golangci-lint into ./bin
+    status:
+      - ./bin/golangci-lint version 2>/dev/null | grep -q "version {{trimPrefix "v" .GOLANGCI_LINT_VERSION}}"
+    cmds:
+      - GOBIN="{{.ROOT_DIR}}/bin" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{.GOLANGCI_LINT_VERSION}}
+
+  lint:
+    desc: Run go vet and golangci-lint
+    deps: [lint-install]
+    cmds:
+      - go vet ./...
+      - ./bin/golangci-lint run --config .golangci.yml ./...
+
+  tidy-check:
+    desc: Verify go.mod and go.sum are tidy
+    cmds:
+      - go mod tidy
+      - git diff --exit-code -- go.mod go.sum
+
+  vulncheck:
+    desc: Run govulncheck
+    cmds:
+      - go run golang.org/x/vuln/cmd/govulncheck@latest ./...

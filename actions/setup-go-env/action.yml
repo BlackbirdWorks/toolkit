@@ -1,0 +1,31 @@
+name: Setup Go Temp/Cache Env
+description: Pick a writable directory outside /tmp tmpfs for Go temp and cache files and export GITHUB_ENV.
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  prefer-dir:
+    description: Preferred directory (used when writable).
+    required: false
+    default: "/mnt"
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        PREFER_DIR: ${{ inputs.prefer-dir }}
+      run: |
+        set -euo pipefail
+        "$TOOLKIT_BIN" github setup-go-env --prefer-dir "$PREFER_DIR"

@@ -1,0 +1,45 @@
+name: GitHub Actions Cache Cleanup
+description: Delete superseded rolling Go caches and CodeQL overlay databases via the GitHub API.
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  token:
+    description: GitHub token with actions:write permission.
+    required: true
+  ref:
+    description: Git ref whose caches to clean.
+    required: false
+    default: "refs/heads/main"
+  keep-go:
+    description: Number of newest entries to keep per rolling Go cache group.
+    required: false
+    default: "1"
+  keep-codeql:
+    description: Number of newest entries to keep per CodeQL overlay group.
+    required: false
+    default: "3"
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ inputs.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        GH_TOKEN: ${{ inputs.token }}
+        CACHE_REF: ${{ inputs.ref }}
+        KEEP_GO: ${{ inputs.keep-go }}
+        KEEP_CODEQL: ${{ inputs.keep-codeql }}
+      run: |
+        set -euo pipefail
+        "$TOOLKIT_BIN" cache cleanup --ref "$CACHE_REF" --keep-go "$KEEP_GO" --keep-codeql "$KEEP_CODEQL"

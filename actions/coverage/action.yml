@@ -1,0 +1,119 @@
+name: Go Coverage Report
+description: Merge Go coverage profiles, write Cobertura XML and Markdown summaries, compute diff coverage, and enforce floors.
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  profiles:
+    description: Space-separated coverage profile files, globs, or directories.
+    required: true
+  root:
+    description: Repository root directory.
+    required: false
+    default: "."
+  exclude-file:
+    description: Path to coverage exclusion patterns file.
+    required: false
+    default: ""
+  check-codecov:
+    description: Path to codecov.yml to verify ignore list sync.
+    required: false
+    default: ""
+  merged:
+    description: Output path for merged Go coverage profile.
+    required: false
+    default: ""
+  cobertura:
+    description: Output path for Cobertura XML report.
+    required: false
+    default: ""
+  summary:
+    description: Output path for Markdown summary file.
+    required: false
+    default: ""
+  write-step-summary:
+    description: Append Markdown summary to GITHUB_STEP_SUMMARY.
+    required: false
+    default: "true"
+  top:
+    description: Limit package table to top N uncovered packages.
+    required: false
+    default: "0"
+  min-line:
+    description: Minimum total line coverage percentage.
+    required: false
+    default: ""
+  min-stmt:
+    description: Minimum total statement coverage percentage.
+    required: false
+    default: ""
+  target-line:
+    description: Target line coverage percentage for lines-needed hint.
+    required: false
+    default: "0"
+  diff-base:
+    description: Git base ref for new-code diff coverage.
+    required: false
+    default: ""
+  min-new-code:
+    description: Minimum new-code statement coverage percentage.
+    required: false
+    default: ""
+
+outputs:
+  line-coverage:
+    value: ${{ steps.run.outputs.line-coverage }}
+  stmt-coverage:
+    value: ${{ steps.run.outputs.stmt-coverage }}
+  new-code-coverage:
+    value: ${{ steps.run.outputs.new-code-coverage }}
+  passed:
+    value: ${{ steps.run.outputs.passed }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - id: run
+      shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        PROFILES: ${{ inputs.profiles }}
+        ROOT_DIR: ${{ inputs.root }}
+        EXCLUDE_FILE: ${{ inputs.exclude-file }}
+        CHECK_CODECOV: ${{ inputs.check-codecov }}
+        MERGED: ${{ inputs.merged }}
+        COBERTURA: ${{ inputs.cobertura }}
+        SUMMARY: ${{ inputs.summary }}
+        WRITE_STEP_SUMMARY: ${{ inputs.write-step-summary }}
+        TOP: ${{ inputs.top }}
+        MIN_LINE: ${{ inputs.min-line }}
+        MIN_STMT: ${{ inputs.min-stmt }}
+        TARGET_LINE: ${{ inputs.target-line }}
+        DIFF_BASE: ${{ inputs.diff-base }}
+        MIN_NEW_CODE: ${{ inputs.min-new-code }}
+      run: |
+        set -euo pipefail
+        args=(coverage report --root "$ROOT_DIR" --top "$TOP" --target-line "$TARGET_LINE")
+        [[ -n "$EXCLUDE_FILE" ]] && args+=(--exclude-file "$EXCLUDE_FILE")
+        [[ -n "$CHECK_CODECOV" ]] && args+=(--check-codecov "$CHECK_CODECOV")
+        [[ -n "$MERGED" ]] && args+=(--merged "$MERGED")
+        [[ -n "$COBERTURA" ]] && args+=(--cobertura "$COBERTURA")
+        [[ -n "$SUMMARY" ]] && args+=(--summary "$SUMMARY")
+        [[ "$WRITE_STEP_SUMMARY" == "true" ]] && args+=(--write-step-summary)
+        [[ -n "$MIN_LINE" ]] && args+=(--min-line "$MIN_LINE")
+        [[ -n "$MIN_STMT" ]] && args+=(--min-stmt "$MIN_STMT")
+        [[ -n "$DIFF_BASE" ]] && args+=(--diff-base "$DIFF_BASE")
+        [[ -n "$MIN_NEW_CODE" ]] && args+=(--min-new-code "$MIN_NEW_CODE")
+        set -f
+        read -r -a profs <<< "$PROFILES"
+        "$TOOLKIT_BIN" "${args[@]}" "${profs[@]}"

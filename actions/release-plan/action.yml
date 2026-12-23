@@ -1,0 +1,111 @@
+name: Release Plan
+description: Compute the next semver release tag and validate repository release rules.
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  bump:
+    description: Version bump (patch, minor, or major).
+    required: false
+    default: "minor"
+  dry-run:
+    description: Whether this run is a dry run ("true" or "false").
+    required: false
+    default: "true"
+  release-tag:
+    description: Existing tag to re-publish without creating.
+    required: false
+    default: ""
+  allowed-bumps:
+    description: Comma-separated allowed bump values.
+    required: false
+    default: "patch,minor,major"
+  initial-version:
+    description: First release version when no stable tags exist.
+    required: false
+    default: "v0.1.0"
+  allow-major-v2:
+    description: Allow major >= 2 versions.
+    required: false
+    default: "false"
+  allow-prerelease:
+    description: Allow -alpha.N, -beta.N, -rc.N suffixes.
+    required: false
+    default: "false"
+  allow-push:
+    description: Allow push events on tags.
+    required: false
+    default: "false"
+  resume-existing:
+    description: Reuse highest stable tag when it already points at HEAD.
+    required: false
+    default: "false"
+  check-prerelease-floor:
+    description: Refuse initial version if a higher pre-release tag exists.
+    required: false
+    default: "false"
+  require-on-main:
+    description: Require HEAD/SHA to be an ancestor of origin/main on real releases.
+    required: false
+    default: "false"
+  module-path:
+    description: Optional Go module path shown in the step summary.
+    required: false
+    default: ""
+
+outputs:
+  tag:
+    value: ${{ steps.run.outputs.tag }}
+  version:
+    value: ${{ steps.run.outputs.version }}
+  latest:
+    value: ${{ steps.run.outputs.latest }}
+  commit:
+    value: ${{ steps.run.outputs.commit }}
+  dry-run:
+    value: ${{ steps.run.outputs.dry-run }}
+  create-tag:
+    value: ${{ steps.run.outputs.create-tag }}
+  resume:
+    value: ${{ steps.run.outputs.resume }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - id: run
+      shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        INPUT_BUMP: ${{ inputs.bump }}
+        INPUT_DRY_RUN: ${{ inputs.dry-run }}
+        INPUT_RELEASE_TAG: ${{ inputs.release-tag }}
+        ALLOWED_BUMPS: ${{ inputs.allowed-bumps }}
+        INITIAL_VERSION: ${{ inputs.initial-version }}
+        ALLOW_MAJOR_V2: ${{ inputs.allow-major-v2 }}
+        ALLOW_PRERELEASE: ${{ inputs.allow-prerelease }}
+        ALLOW_PUSH: ${{ inputs.allow-push }}
+        RESUME_EXISTING: ${{ inputs.resume-existing }}
+        CHECK_PRERELEASE_FLOOR: ${{ inputs.check-prerelease-floor }}
+        REQUIRE_ON_MAIN: ${{ inputs.require-on-main }}
+        MODULE_PATH: ${{ inputs.module-path }}
+      run: |
+        set -euo pipefail
+        args=(release plan --allowed-bumps "$ALLOWED_BUMPS" --initial-version "$INITIAL_VERSION")
+        [[ "$ALLOW_MAJOR_V2" == "true" ]] && args+=(--allow-major-v2)
+        [[ "$ALLOW_PRERELEASE" == "true" ]] && args+=(--allow-prerelease)
+        [[ "$ALLOW_PUSH" == "true" ]] && args+=(--allow-push)
+        [[ "$RESUME_EXISTING" == "true" ]] && args+=(--resume-existing)
+        [[ "$CHECK_PRERELEASE_FLOOR" == "true" ]] && args+=(--check-prerelease-floor)
+        [[ "$REQUIRE_ON_MAIN" == "true" ]] && args+=(--require-on-main)
+        [[ -n "$MODULE_PATH" ]] && args+=(--module-path "$MODULE_PATH")
+        "$TOOLKIT_BIN" "${args[@]}"

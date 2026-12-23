@@ -1,0 +1,109 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Version part to increment (patch, minor, major)"
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+        default: minor
+      dry_run:
+        description: "Plan and build snapshot only (create no tag or release)"
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: release-${{ inputs.dry_run && github.run_id || 'publish' }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      commit: ${{ steps.plan.outputs.commit }}
+      create-tag: ${{ steps.plan.outputs.create-tag }}
+      dry-run: ${{ steps.plan.outputs.dry-run }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: plan
+        name: Plan release version
+        uses: $/actions/release-plan
+        with:
+          version: source
+          bump: ${{ inputs.bump }}
+          dry-run: ${{ inputs.dry_run }}
+          resume-existing: "true"
+          require-on-main: "true"
+          module-path: github.com/blackbirdworks/toolkit
+
+  release:
+    name: tag and release
+    needs: [plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout planned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install toolkit from source
+        uses: $/actions/setup
+        with:
+          version: source
+      - name: Create annotated tag
+        if: needs.plan.outputs.dry-run == 'false' && needs.plan.outputs.create-tag == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: toolkit release create-tag
+      - name: Run GoReleaser (snapshot)
+        if: needs.plan.outputs.dry-run == 'true'
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --snapshot --clean
+      - name: Run GoReleaser (publish)
+        if: needs.plan.outputs.dry-run == 'false'
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean
