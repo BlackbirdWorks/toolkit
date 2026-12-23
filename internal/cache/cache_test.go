@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -336,6 +337,7 @@ func TestSelectStaleCaches(t *testing.T) {
 		return &github.Timestamp{Time: time.Date(2026, 12, day, 0, 0, 0, 0, time.UTC)}
 	}
 	sha := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	sha256Hex := strings.Repeat("b", 64)
 
 	tests := []struct {
 		name       string
@@ -362,6 +364,17 @@ func TestSelectStaleCaches(t *testing.T) {
 			keepGo:     1,
 			keepCodeQL: 1,
 			wantIDs:    []int64{4, 3, 1},
+		},
+		{
+			name: "groups and prunes sha256 codeql overlay keys",
+			entries: []*github.ActionsCache{
+				{ID: github.Ptr(int64(10)), Key: github.Ptr("codeql-overlay-base-database-rust-" + sha256Hex + "-1-1"), CreatedAt: ts(1)},
+				{ID: github.Ptr(int64(11)), Key: github.Ptr("codeql-overlay-base-database-rust-" + strings.Repeat("c", 64) + "-2-1"), CreatedAt: ts(2)},
+				{ID: github.Ptr(int64(12)), Key: github.Ptr("codeql-overlay-base-database-rust-" + strings.Repeat("d", 64) + "-3-1"), CreatedAt: ts(3)},
+			},
+			keepGo:     1,
+			keepCodeQL: 1,
+			wantIDs:    []int64{11, 10},
 		},
 		{
 			name: "keeps all entries when keep exceeds count",

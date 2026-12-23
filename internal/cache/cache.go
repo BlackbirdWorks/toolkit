@@ -23,7 +23,7 @@ const bytesPerGB = 1024 * 1024 * 1024
 
 var (
 	rollingOSSuffixRe = regexp.MustCompile(`-(Linux|Windows|macOS)-.*$`)
-	codeqlSuffixRe    = regexp.MustCompile(`-[0-9a-f]{40}-[0-9]+-[0-9]+$`)
+	codeqlSuffixRe    = regexp.MustCompile(`-(?:[0-9a-f]{40}|[0-9a-f]{64})-[0-9]+-[0-9]+$`)
 )
 
 // Cmd groups cache subcommands.

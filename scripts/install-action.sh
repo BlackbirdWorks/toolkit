@@ -44,12 +44,15 @@ publish_bin() {
 
 os_name="$(detect_os)"
 arch_name="$(detect_arch)"
+semver_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 version="$req_version"
+if [[ -z "$version" && "${GITHUB_ACTION_REF:-}" =~ $semver_re ]]; then
+  version="$GITHUB_ACTION_REF"
+fi
 if [[ -z "$version" && -f "$action_root/VERSION" ]]; then
   version="$(tr -d '[:space:]' < "$action_root/VERSION")"
 fi
 
-semver_re='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 if [[ "$req_version" != "source" && "$version" =~ $semver_re ]]; then
   dest="$cache_root/toolkit/$version/$os_name-$arch_name"
   if [[ -x "$dest/toolkit" || -x "$dest/toolkit.exe" ]]; then
@@ -67,13 +70,20 @@ if [[ "$req_version" != "source" && "$version" =~ $semver_re ]]; then
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' EXIT
 
-  curl_args=(-sSfL)
-  if [[ -n "${GH_TOKEN:-}" ]]; then
-    curl_args+=(-H "Authorization: Bearer ${GH_TOKEN}")
+  download_release() {
+    local -a extra=("$@")
+    curl -sSfL "${extra[@]}" -o "$tmp/$archive" "$base_url/$archive" \
+      && curl -sSfL "${extra[@]}" -o "$tmp/checksums.txt" "$base_url/checksums.txt"
+  }
+
+  downloaded=0
+  if download_release; then
+    downloaded=1
+  elif [[ -n "${GH_TOKEN:-}" ]] && download_release -H "Authorization: Bearer ${GH_TOKEN}"; then
+    downloaded=1
   fi
 
-  if curl "${curl_args[@]}" -o "$tmp/$archive" "$base_url/$archive" \
-     && curl "${curl_args[@]}" -o "$tmp/checksums.txt" "$base_url/checksums.txt"; then
+  if [[ "$downloaded" == "1" ]]; then
     expected="$(awk -v f="$archive" '$2 == f { print $1 }' "$tmp/checksums.txt")"
     if [[ -z "$expected" ]]; then
       echo "::error::checksums.txt does not contain an entry for $archive" >&2

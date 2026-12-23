@@ -19,6 +19,8 @@ func TestCreateTagCmd(t *testing.T) {
 	sha1 := strings.Repeat("1", 40)
 	sha2 := strings.Repeat("2", 40)
 	sha3 := strings.Repeat("3", 40)
+	sha256Commit := strings.Repeat("a", 64)
+	sha256Tag := strings.Repeat("b", 64)
 
 	tests := []struct {
 		name       string
@@ -44,6 +46,28 @@ func TestCreateTagCmd(t *testing.T) {
 					_, _ = w.Write([]byte(`{"object":{"type":"tag","sha":"` + sha2 + `"}}`))
 				case "GET /repos/o/r/git/tags/" + sha2:
 					_, _ = w.Write([]byte(`{"object":{"sha":"` + sha1 + `"}}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			},
+			wantStdout: "created annotated tag v0.1.0",
+		},
+		{
+			name:   "creates and verifies annotated tag for sha256 repository",
+			repo:   "o/r",
+			commit: sha256Commit,
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.Method + " " + r.URL.Path {
+				case "POST /repos/o/r/git/tags":
+					_ = json.NewEncoder(w).Encode(map[string]string{"sha": sha256Tag})
+				case "POST /repos/o/r/git/refs":
+					w.WriteHeader(http.StatusCreated)
+					_, _ = w.Write([]byte(`{}`))
+				case "GET /repos/o/r/git/ref/tags/v0.1.0":
+					_, _ = w.Write([]byte(`{"object":{"type":"tag","sha":"` + sha256Tag + `"}}`))
+				case "GET /repos/o/r/git/tags/" + sha256Tag:
+					_, _ = w.Write([]byte(`{"object":{"sha":"` + sha256Commit + `"}}`))
 				default:
 					w.WriteHeader(http.StatusNotFound)
 				}
