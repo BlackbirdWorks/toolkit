@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -88,7 +87,7 @@ func (c *InstrumentCmd) Run(rt *runtime.Runtime) error {
 	}
 
 	built := filepath.Join(genDir, triple, "release", binName)
-	if err := installBinary(built, outAbs); err != nil {
+	if err := runtime.CopyFile(built, outAbs, 0o755); err != nil {
 		return err
 	}
 	notePGO(rt, fmt.Sprintf("%s: instrumented binary built on %s", triple, host))
@@ -251,7 +250,7 @@ func (c *BuildCmd) Run(rt *runtime.Runtime) error {
 	}
 
 	built := filepath.Join(useDir, triple, "release", binName)
-	if err := installBinary(built, outAbs); err != nil {
+	if err := runtime.CopyFile(built, outAbs, 0o755); err != nil {
 		return err
 	}
 	notePGO(rt, fmt.Sprintf("%s: PGO", triple))
@@ -307,7 +306,7 @@ func (c *AdoptCmd) Run(rt *runtime.Runtime) error {
 		src := filepath.Join(c.Optimised, triple, c.Name)
 		info, err := os.Stat(src)
 		if err == nil && !info.IsDir() && info.Size() > 0 {
-			if instErr := installBinary(src, dst); instErr != nil {
+			if instErr := runtime.CopyFile(src, dst, 0o755); instErr != nil {
 				warnPGO(rt, fmt.Sprintf("%s: failed to install optimised binary (%v), the PLAIN build ships", triple, instErr))
 				continue
 			}
@@ -387,38 +386,6 @@ func rustcSysroot(rt *runtime.Runtime, rustcBin string) (string, error) {
 		return "", errors.New("rustc returned empty sysroot")
 	}
 	return sysroot, nil
-}
-
-func installBinary(src, dst string) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := out.Chmod(0o755); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, dst)
 }
 
 func replaceEnv(base []string, overrides map[string]string) []string {

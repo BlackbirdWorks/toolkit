@@ -39,10 +39,8 @@ func writeExec(t *testing.T, p, body string) string {
 }
 
 func TestPGOCommands(t *testing.T) {
-	t.Parallel()
 
 	t.Run("instrument and merge with fake cargo rustc llvm-profdata", func(t *testing.T) {
-		t.Parallel()
 
 		dir := t.TempDir()
 		sysroot := filepath.Join(dir, "sysroot")
@@ -89,7 +87,6 @@ echo gen > "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/app"
 	})
 
 	t.Run("build gates on missing-function limit and reports compile errors", func(t *testing.T) {
-		t.Parallel()
 
 		dir := t.TempDir()
 		prof := filepath.Join(dir, "p.profdata")
@@ -143,7 +140,6 @@ done
 	})
 
 	t.Run("adopt and require-outcome match semaffore semantics", func(t *testing.T) {
-		t.Parallel()
 
 		dir := t.TempDir()
 		pre := filepath.Join(dir, "pre")
@@ -183,7 +179,6 @@ done
 	})
 
 	t.Run("rust fuzz and coverage wrappers delegate cleanly", func(t *testing.T) {
-		t.Parallel()
 
 		dir := t.TempDir()
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "fuzz/fuzz_targets"), 0o755))

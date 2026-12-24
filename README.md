@@ -17,8 +17,13 @@ Use the root action to install `toolkit` onto `PATH` (and optionally run a comma
 ```yaml
 - uses: BlackbirdWorks/toolkit@main
   with:
-    args: check gosum
+    args: github pr-comment --marker "<!-- my marker -->" --body-file out.md
 ```
+
+The root and `actions/setup` actions accept one of:
+- `args`: shell-quoted string (honors single quotes, double quotes, backslash escapes, and multiple lines);
+- `args-json`: JSON array of exact argument strings;
+- `args-lines`: newline-separated arguments (one argument per line).
 
 ```yaml
 - uses: BlackbirdWorks/toolkit/actions/ci-ok@main
@@ -30,21 +35,46 @@ Use the root action to install `toolkit` onto `PATH` (and optionally run a comma
 
 All actions download verified release archives from GitHub Releases when a semver tag (`vX.Y.Z`) is specified (or present in `VERSION`), and fall back cleanly to a cached `go build ./cmd/toolkit` when running from source.
 
+## Language Subcommand Groups
+
+Language-specific commands are grouped under `toolkit rust` (`internal/rust`) and `toolkit go` (`internal/golang`) so each language can also be tested as a standalone Go package (`go test ./internal/rust/...`, `go test ./internal/golang/...`). Top-level commands remain available for backwards compatibility.
+
+| Group | Subcommands |
+|---|---|
+| `toolkit rust` | `pgo instrument\|merge\|build\|adopt`, `fuzz list\|run\|corpus merge`, `coverage merge\|report`, `export-binaries`, `import-binary` |
+| `toolkit go` | `pgo changed\|validate`, `lint changed\|modimpact`, `shard packages\|tests\|groups`, `coverage merge\|report\|check-head`, `fuzz list\|run`, `setup-env`, `cache-trim`, `check gosum\|sarif-normalize` |
+
 ## CLI Command Reference
 
-| Command | Replaces |
+| Command | Replaces / Purpose |
 |---|---|
 | `toolkit ci-ok` | `ci-ok` jobs (`semaphore`, `semaffore`, `huma-middleware`), shard gate jobs (`gopherstack`), coverage suite completeness (`semaphore`) |
-| `toolkit coverage merge` | `gopherstack/cmd/covmerge` |
-| `toolkit coverage report` | `semaphore/.github/ci-scripts/coverage.py`, `gopherstack/ci.yml` Smart Coverage Report JS, `huma-middleware/Taskfile.yml` awk threshold |
+| `toolkit coverage merge` | Go profile merge (`gopherstack/cmd/covmerge`) and LCOV tracefile merge (`--format auto\|go\|lcov`) |
+| `toolkit coverage report` | Go & LCOV coverage report, Cobertura XML, Codecov sync, diff coverage, custom `--title`/`--header-file`, per-package/per-file thresholds (`--package-min`, `--file-min`, `--config`), LCOV `--include`/`--show-excluded`/`--group-depth`/`--compare`/`--files-under` |
 | `toolkit coverage check-head` | `semaphore/ci.yml` PR merge-tree check |
 | `toolkit shard packages` | `gopherstack/ci.yml` unit chunking, `gopherstack/scripts/lint-shard.sh` |
-| `toolkit shard tests` | `gopherstack/ci.yml` integration/terraform `grep`+`awk` test chunking |
+| `toolkit shard tests` | `gopherstack/ci.yml` integration/terraform test chunking (emits `^$` and `count=0` for empty shards) |
 | `toolkit shard groups list\|check` | `semaphore/.github/ci-scripts/test-pkgs.sh` |
 | `toolkit lint modimpact` | `gopherstack/scripts/lint-modimpact.sh` |
-| `toolkit lint changed` | `gopherstack/scripts/lint-changed.sh` |
-| `toolkit fuzz list\|run` | `semaphore/.github/ci-scripts/fuzz.sh`, `semaffore/.github/ci-scripts/fuzz.sh`, `huma-middleware/Taskfile.yml` fuzz loop, `semaphore/ci.yml` `fuzz-plan` |
-| `toolkit release plan` | `release-plan.sh` (`semaphore`, `semaffore`, `huma-middleware`) |
+| `toolkit lint changed` | `gopherstack/scripts/lint-changed.sh` (auto build-tag detection/grouping, dot-dir & path-prefix exclusions, `--trim-cache`) |
+| `toolkit fuzz list\|run` | Go & Rust fuzz target discovery and execution (`--config`, `--keep-dir`, auto `-dict=`, `--minimise`, `--max-kept-bytes`, duration bounds, preserves `RUSTUP_TOOLCHAIN`) |
+| `toolkit fuzz corpus merge` | Replace only per-target corpus directories present in `--from` inside `--into` |
+| `toolkit rust pgo instrument\|merge\|build\|adopt` | `semaffore/.github/ci-scripts/pgo-train.sh` (also aliased at `toolkit pgo ...`) |
+| `toolkit go pgo changed\|validate` | Byte-for-byte Go PGO profile diff and `go tool pprof` validation |
+| `toolkit step soft` | `semaffore/.github/ci-scripts/pgo-step.sh` (streams output, records `cause=`, preserves exit status) |
+| `toolkit step report` | `semaffore/.github/ci-scripts/pgo-report.sh` (warnings, summary lines, `failed=` output; never fails job) |
+| `toolkit tool install` | Manifest-driven, SHA-256-verified binary/tree installer (`.tar.gz`, `.tar.xz`, `.zip`, raw; supports `version_file`/`version_regex` and `checksums_url`) |
+| `toolkit runner swap` | Create/enable Linux swap file (skips when swap already active unless `--replace`) |
+| `toolkit runner free-disk` | Remove selected preinstalled runner SDKs/images and report freed space |
+| `toolkit release plan` | Release planning (`--scheme semver\|fixed-major`, `--fixed-major`, `--min-tag`, `--reserve-range`, `--bump-map`) |
+| `toolkit release preflight` | Refuse already-published releases (404-only check), require check runs, verify HEAD/absent tag |
+| `toolkit release draft-id` | Find the unique draft GitHub Release ID for a tag (`release-id=`) |
+| `toolkit release publish` | Tag verified image digest (version tag first, moving tags second), publish draft release last with matching `make_latest` |
+| `toolkit release verify-files` | Download draft release assets by numeric ID, verify SHA-256 checksums, `cosign verify-blob`, and `gh attestation verify` |
+| `toolkit release verify-images` | Verify `cosign verify`, `gh attestation verify oci://...`, and required platforms for every image in `images.json` |
+| `toolkit release export-binaries` | Copy GoReleaser-built binaries (`dist/<name>_<triple>*/<name>`) to `<out>/<triple>/<name>` |
+| `toolkit release import-binary` | Stand in for `cargo zigbuild` during publish (also invoked directly via `toolkit-import-binary` symlink) |
+| `toolkit release prune` | Delete old GitHub Releases and assets while keeping the newest N (tags preserved by default) |
 | `toolkit release images` | `release-images.sh` (`semaphore`, `semaffore`) |
 | `toolkit release image-tags` | `semaffore/.github/ci-scripts/image-tags.sh` |
 | `toolkit release create-tag` | `semaffore/.github/ci-scripts/create-tag.sh` |
@@ -58,6 +88,9 @@ All actions download verified release archives from GitHub Releases when a semve
 | `toolkit check gosum` | `semaphore/.github/ci-scripts/gosum-shape.sh` |
 | `toolkit check changes` | `semaphore/ci.yml` `changes` job |
 | `toolkit check dockerfiles` | `semaphore/ci.yml` Dockerfile `USER`/`ENTRYPOINT` check |
+| `toolkit check action-pins` | Require full 40-hex or 64-hex commit SHA pins on GitHub Actions `uses:` references |
+| `toolkit check sbom` | Verify SPDX JSON files or container image SBOMs contain required exact package names |
+| `toolkit check sarif-normalize` | Deduplicate `stacks` and add default `locations` for `govulncheck -mode=binary -format sarif` |
 | `toolkit retry` | `semaphore/.github/ci-scripts/retry.sh`, inline `go mod download` retry loops |
 | `toolkit docker pull` | `semaphore/.github/ci-scripts/pull-images.sh`, `gopherstack/ci.yml` RDS image pre-pull |
 | `toolkit docker platform-digest` | `semaffore/.github/ci-scripts/platform-digest.sh` |
@@ -65,26 +98,67 @@ All actions download verified release archives from GitHub Releases when a semve
 | `toolkit docker verify-archives` | `semaffore/.github/ci-scripts/verify-archives.sh` |
 | `toolkit cache trim` | `gopherstack/scripts/gocache-trim.sh` |
 | `toolkit cache cleanup` | `semaphore/ci.yml` `cache-cleanup` job |
-| `toolkit github pr-comment` | `gopherstack/ci.yml` & `semaffore/claude-review.yaml` sticky PR comment upsert |
-| `toolkit github issue-sync` | `semaphore/vuln.yml` & `semaffore/nightly.yaml` tracking issue sync |
-| `toolkit github setup-go-env` | `gopherstack/ci.yml` & `semaphore/.github/actions/setup-go` temp/cache env setup |
+| `toolkit github pr-comment` | Sticky PR comment upsert |
+| `toolkit github issue-sync` | Tracking issue sync |
+| `toolkit github setup-go-env` | Temp/cache env setup (`--sudo`, `--vars`) |
+| `toolkit github drift` | Detect drift in generated files and fail or open/update a signed PR |
+
+## Sharding Semantics
+
+- **Round-robin assignment is 0-based**: item `i` (0-indexed) goes to shard `i % N`. Note that awk-based sharders using `NR % N` are 1-based, so items shift shards when switching.
+- **Sort order before assignment**:
+  - `shard packages --strategy round-robin`: sorted ascending by Go import path (`importPath`).
+  - `shard packages --strategy loc`: sorted descending by Go LOC, tie-broken ascending by repo-relative path (`rel`), assigned greedily (LPT) to the shard with lowest total LOC, then each shard is sorted ascending by `importPath`.
+  - `shard tests`: sorted ascending by function name (`Test*`).
+- **`TestMain` is excluded**: `shard tests` parses the Go AST and matches only top-level `func Test*(t *testing.T)` functions (excluding `TestMain`), unlike `grep '^func Test'`.
+- **Empty shards**: When no test is assigned to a shard, `shard tests` emits `pattern=^$` (never empty string `""`, because `go test -run ''` matches every test) and `count=0`. Callers can inspect `steps.shard.outputs.count != '0'` to skip running `go test`.
 
 ## Composite Actions
 
-- `BlackbirdWorks/toolkit` (root installer + runner)
-- `BlackbirdWorks/toolkit/actions/setup` (installer + runner for self-repository `$/actions/setup` use)
+- `BlackbirdWorks/toolkit` (root installer + runner with `args`, `args-json`, `args-lines`)
+- `BlackbirdWorks/toolkit/actions/setup`
 - `BlackbirdWorks/toolkit/actions/ci-ok`
 - `BlackbirdWorks/toolkit/actions/coverage`
+- `BlackbirdWorks/toolkit/actions/coverage-merge`
 - `BlackbirdWorks/toolkit/actions/shard`
 - `BlackbirdWorks/toolkit/actions/release-plan`
 - `BlackbirdWorks/toolkit/actions/dependabot-safe`
 - `BlackbirdWorks/toolkit/actions/fuzz-plan`
 - `BlackbirdWorks/toolkit/actions/cache-cleanup`
 - `BlackbirdWorks/toolkit/actions/setup-go-env`
+- `BlackbirdWorks/toolkit/actions/retry`
+- `BlackbirdWorks/toolkit/actions/docker-pull`
+- `BlackbirdWorks/toolkit/actions/pr-comment`
+- `BlackbirdWorks/toolkit/actions/tool-install`
 
 ## Common Usage Examples
 
-### Coverage Report with Cobertura XML, Codecov Sync, and Diff Floor
+### Rust PGO Build Note
+
+`toolkit rust pgo instrument` and `toolkit rust pgo build` MUST run with the same `--builder` (`build` or `zigbuild`) on the same host architecture so build-script and proc-macro metadata hashes match.
+
+### Split GoReleaser Build and Publish (Prebuilt Binaries)
+
+In the build job (read-only token):
+
+```bash
+toolkit rust export-binaries --dist dist --name app --out prebuilt \
+  --triple x86_64-unknown-linux-gnu --triple aarch64-unknown-linux-gnu
+```
+
+In the publish job (no compiler required):
+
+```bash
+# Option 1: explicit command
+toolkit rust import-binary --from "$PREBUILT" --name app --target-dir target -- \
+  zigbuild --target=x86_64-unknown-linux-gnu.2.36 --release
+
+# Option 2: symlink toolkit as toolkit-import-binary and set it as GoReleaser's build `tool`
+ln -s "$(command -v toolkit)" /usr/local/bin/toolkit-import-binary
+TOOLKIT_PREBUILT="$PREBUILT" TOOLKIT_BINARY_NAME=app goreleaser release --clean
+```
+
+### Coverage Report (Go or LCOV)
 
 ```yaml
 - uses: BlackbirdWorks/toolkit/actions/coverage@main
@@ -99,39 +173,18 @@ All actions download verified release archives from GitHub Releases when a semve
     diff-base: "origin/main"
 ```
 
-### Package Sharding (LOC-Balanced Lint or Round-Robin Tests)
+### Release Planning (Fixed-Major Scheme)
 
 ```yaml
-- id: shard
-  uses: BlackbirdWorks/toolkit/actions/shard@main
-  with:
-    strategy: loc
-    index: ${{ matrix.shard }}
-    total: "8"
-    golangci-config: .golangci.yml
-    format: rel
-```
-
-### Release Planning (Per-Repo Policy via Flags)
-
-```yaml
-# semaphore style (minor/major only, allow prerelease + push)
 - uses: BlackbirdWorks/toolkit/actions/release-plan@main
   with:
     bump: ${{ inputs.bump }}
     dry-run: ${{ inputs.dry_run }}
+    scheme: fixed-major
+    fixed-major: "1"
+    min-tag: v1.1.0
+    reserve-range: v1.0.x
     allowed-bumps: "minor,major"
-    allow-prerelease: "true"
-    allow-push: "true"
-
-# huma-middleware style (resume existing tag, prerelease floor guard)
-- uses: BlackbirdWorks/toolkit/actions/release-plan@main
-  with:
-    bump: ${{ inputs.bump }}
-    dry-run: ${{ inputs.dry_run }}
-    resume-existing: "true"
-    check-prerelease-floor: "true"
-    module-path: github.com/blackbirdworks/huma-middleware
 ```
 
 ## Development

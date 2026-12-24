@@ -94,7 +94,6 @@ func makeArchive(t *testing.T, path string, dirs []string, files map[string]stri
 }
 
 func TestPullCmd(t *testing.T) {
-	t.Parallel()
 
 	tests := []struct {
 		name         string
@@ -221,7 +220,6 @@ func TestPullCmd(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 
 			ctx, cmd := tc.setup(t, t.TempDir())
 			rt, stdout, stderr := newRuntime(ctx)
@@ -243,7 +241,6 @@ func TestPullCmd(t *testing.T) {
 }
 
 func TestPlatformDigestCmd(t *testing.T) {
-	t.Parallel()
 
 	amd := "sha256:" + strings.Repeat("a", 64)
 	arm := "sha256:" + strings.Repeat("b", 64)
@@ -276,7 +273,6 @@ func TestPlatformDigestCmd(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 
 			dir := t.TempDir()
 			var fake string
@@ -300,7 +296,6 @@ func TestPlatformDigestCmd(t *testing.T) {
 }
 
 func TestResolvePlatformDigest(t *testing.T) {
-	t.Parallel()
 
 	amd := "sha256:" + strings.Repeat("a", 64)
 	arm := "sha256:" + strings.Repeat("b", 64)
@@ -340,7 +335,6 @@ func TestResolvePlatformDigest(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 
 			dir := t.TempDir()
 			var fake string
@@ -363,7 +357,6 @@ func TestResolvePlatformDigest(t *testing.T) {
 }
 
 func TestVerifyImageCmd(t *testing.T) {
-	t.Parallel()
 
 	amd := "sha256:" + strings.Repeat("a", 64)
 	arm := "sha256:" + strings.Repeat("b", 64)
@@ -449,8 +442,6 @@ func TestVerifyImageCmd(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
 			dir := t.TempDir()
 			var fake string
 			if tc.dockerScript != "" {
@@ -481,7 +472,6 @@ func TestVerifyImageCmd(t *testing.T) {
 }
 
 func TestVerifyArchivesCmd(t *testing.T) {
-	t.Parallel()
 
 	amd := "sha256:" + strings.Repeat("a", 64)
 	arm := "sha256:" + strings.Repeat("b", 64)
@@ -615,7 +605,6 @@ func TestVerifyArchivesCmd(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 
 			dir := t.TempDir()
 			archDir := filepath.Join(dir, "archives")

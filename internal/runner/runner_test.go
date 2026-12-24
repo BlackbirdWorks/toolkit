@@ -32,10 +32,7 @@ func makeRT(outPath string) (*runtime.Runtime, *bytes.Buffer) {
 }
 
 func TestSwapCmd(t *testing.T) {
-	t.Parallel()
-
 	t.Run("skips when active swap already exists", func(t *testing.T) {
-		t.Parallel()
 		dir := t.TempDir()
 		swaps := filepath.Join(dir, "swaps")
 		require.NoError(t, os.WriteFile(swaps, []byte("Filename Type Size Used Priority\n/swapfile file 1024 0 -2\n"), 0o600))
@@ -46,7 +43,6 @@ func TestSwapCmd(t *testing.T) {
 	})
 
 	t.Run("runs fallocate chmod mkswap swapon via sudo-bin", func(t *testing.T) {
-		t.Parallel()
 		dir := t.TempDir()
 		logFile := filepath.Join(dir, "calls.log")
 		fakeSudo := filepath.Join(dir, "sudo")

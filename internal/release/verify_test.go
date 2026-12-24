@@ -17,7 +17,6 @@ import (
 )
 
 func TestVerifyFilesAndImages(t *testing.T) {
-	t.Parallel()
 
 	dir := t.TempDir()
 	fakeCosign := filepath.Join(dir, "cosign")
@@ -64,7 +63,6 @@ echo '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platfor
 	t.Cleanup(srv.Close)
 
 	t.Run("verify-files succeeds with matching checksums signature and attestations", func(t *testing.T) {
-		t.Parallel()
 		rt, stdout, _ := makeRT("", "", "")
 		err := (&release.VerifyFilesCmd{
 			Repo:         "o/r",
@@ -84,7 +82,6 @@ echo '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platfor
 	})
 
 	t.Run("verify-files refuses older gh version", func(t *testing.T) {
-		t.Parallel()
 		rt, _, _ := makeRT("", "", "")
 		err := (&release.VerifyFilesCmd{
 			Repo:         "o/r",
@@ -101,7 +98,6 @@ echo '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platfor
 	})
 
 	t.Run("verify-images checks all images and platforms", func(t *testing.T) {
-		t.Parallel()
 		imgFile := filepath.Join(dir, "images.json")
 		require.NoError(t, os.WriteFile(imgFile, []byte(`[{"name":"ghcr.io/o/app","digest":"sha256:`+hex.EncodeToString(s1[:])+`"}]`), 0o600))
 		rt, stdout, _ := makeRT("", "", "")

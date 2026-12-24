@@ -3,7 +3,6 @@ package release
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,7 +33,7 @@ func (c *ExportBinariesCmd) Run(rt *runtime.Runtime) error {
 			return fmt.Errorf("no binary built for %s (looked for %s)", triple, pattern)
 		}
 		dst := filepath.Join(c.Out, triple, c.Name)
-		if err := copyExecutable(matches[0], dst); err != nil {
+		if err := runtime.CopyFile(matches[0], dst, 0o755); err != nil {
 			return fmt.Errorf("export %s: %w", triple, err)
 		}
 		_, _ = fmt.Fprintf(rt.Stdout, "%s: %s\n", triple, dst)
@@ -77,40 +76,9 @@ func (c *ImportBinaryCmd) Run(rt *runtime.Runtime) error {
 		return fmt.Errorf("no prebuilt binary for %s in %s", triple, c.From)
 	}
 	dst := filepath.Join(c.TargetDir, triple, "release", c.Name)
-	if err := copyExecutable(src, dst); err != nil {
+	if err := runtime.CopyFile(src, dst, 0o755); err != nil {
 		return fmt.Errorf("import %s: %w", triple, err)
 	}
 	_, _ = fmt.Fprintf(rt.Stdout, "%s: %s\n", triple, dst)
 	return nil
-}
-
-func copyExecutable(src, dst string) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := out.Chmod(0o755); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, dst)
 }

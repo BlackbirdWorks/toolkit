@@ -15,10 +15,8 @@ import (
 )
 
 func TestPreflightDraftIDAndPublish(t *testing.T) {
-	t.Parallel()
 
 	t.Run("preflight checks unpublished check-run and HEAD", func(t *testing.T) {
-		t.Parallel()
 		dir := initRepo(t)
 		sha, _ := os.ReadFile(filepath.Join(dir, ".git/HEAD"))
 		_ = sha
@@ -74,7 +72,6 @@ func TestPreflightDraftIDAndPublish(t *testing.T) {
 	})
 
 	t.Run("draft-id requires exactly one draft", func(t *testing.T) {
-		t.Parallel()
 		body := `[{"id":11,"tag_name":"v1.2.3","draft":true},{"id":12,"tag_name":"v1.2.3","draft":false}]`
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -93,7 +90,6 @@ func TestPreflightDraftIDAndPublish(t *testing.T) {
 	})
 
 	t.Run("publish tags version first moving tags second and publishes draft last", func(t *testing.T) {
-		t.Parallel()
 		dir := t.TempDir()
 		callLog := filepath.Join(dir, "order.log")
 		fakeDocker := filepath.Join(dir, "docker")

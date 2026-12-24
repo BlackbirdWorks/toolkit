@@ -260,11 +260,11 @@ func installOne(
 			if err != nil {
 				return fmt.Errorf("tool %s: %w", name, err)
 			}
-			if err := installExecutable(found, destPath); err != nil {
+			if err := runtime.CopyFile(found, destPath, 0o755); err != nil {
 				return err
 			}
 		default:
-			if err := installExecutable(archivePath, destPath); err != nil {
+			if err := runtime.CopyFile(archivePath, destPath, 0o755); err != nil {
 				return err
 			}
 		}
@@ -569,35 +569,4 @@ func findFileByName(root, name string) (string, error) {
 		return "", fmt.Errorf("binary %q not found in archive", name)
 	}
 	return found, nil
-}
-
-func installExecutable(src, dst string) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := out.Chmod(0o755); err != nil {
-		_ = out.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, dst)
 }
