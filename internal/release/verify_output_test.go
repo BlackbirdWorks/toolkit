@@ -25,6 +25,13 @@ func TestVerifyImagesCmd_ToolOutput(t *testing.T) {
 		wantNot string
 	}{
 		{
+			name:    "legacy workflow command is broken up",
+			cosign:  "echo '##[stop-commands]x' >&2; exit 1",
+			gh:      "exit 0",
+			want:    []string{"cosign: ## [stop-commands]x\n"},
+			wantNot: "##[",
+		},
+		{
 			name:   "cosign message before annotation",
 			cosign: "echo payload; echo 'certificate identity mismatch' >&2; exit 1",
 			gh:     "exit 0",

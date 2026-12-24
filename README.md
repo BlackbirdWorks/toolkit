@@ -48,6 +48,7 @@ A commit pin covers the action's files, not the release archive it downloads: th
 
 - `checksums-sha256` covers all platforms. With it, a mismatch or a failed download stops the step (there is no fallback to a source build), and a previously cached unpinned binary is not reused.
 - `require-checksum: "true"` also fails the step when `checksums-sha256` is missing. Without either input the action installs as before and prints a warning.
+- A pin or `require-checksum` with any other `version` that is not `vX.Y.Z` fails the step.
 - `version: source` builds from the pinned commit instead (needs Go); no checksum applies.
 
 Each release run prints the value in its job summary. To read it yourself, or to refresh it when moving to a new version:

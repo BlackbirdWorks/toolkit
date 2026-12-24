@@ -65,6 +65,7 @@ func TestInstallAction(t *testing.T) {
 		name     string
 		pin      string
 		require  string
+		version  string
 		release  map[string][]byte
 		cached   string // binary left by an earlier unpinned install
 		wantBin  string
@@ -86,6 +87,8 @@ func TestInstallAction(t *testing.T) {
 		{name: "malformed pin", pin: "abc", wantFail: "64 hexadecimal"},
 		{name: "strict without pin", require: "true", wantFail: "checksums-sha256 is required"},
 		{name: "strict misspelt", pin: pin, require: "yes", wantFail: "require-checksum must be"},
+		{name: "pin with a pre-release", pin: pin, version: "v9.9.9-rc.1", wantFail: "need a vX.Y.Z version"},
+		{name: "strict with a branch", require: "true", version: "main", wantFail: "need a vX.Y.Z version"},
 		{name: "no pin warns", wantBin: "good", wantLog: "::warning"},
 		{name: "pinned download fails", pin: pin, release: map[string][]byte{}, wantFail: "cannot download"},
 		{name: "unpinned cache not trusted", pin: pin, cached: "#!/bin/sh\necho evil\n", wantBin: "good"},
@@ -122,6 +125,7 @@ func TestInstallAction(t *testing.T) {
 				"GITHUB_OUTPUT=" + output,
 				"INPUT_CHECKSUMS_SHA256=" + tt.pin,
 				"INPUT_REQUIRE_CHECKSUM=" + tt.require,
+				"INPUT_VERSION=" + tt.version,
 			}
 			log, err := cmd.CombinedOutput()
 

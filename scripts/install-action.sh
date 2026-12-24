@@ -75,6 +75,12 @@ if [[ -z "$version" && -f "$action_root/VERSION" ]]; then
   version="$(tr -d '[:space:]' < "$action_root/VERSION")"
 fi
 
+# A pin only applies to a release, so it must not be dropped silently for anything else.
+if [[ "$req_version" != "source" && ! "$version" =~ $semver_re && ( -n "$pin" || "$require_pin" == "true" ) ]]; then
+  echo "::error::checksums-sha256 and require-checksum need a vX.Y.Z version or version: source" >&2
+  exit 1
+fi
+
 if [[ "$req_version" != "source" && "$version" =~ $semver_re ]]; then
   dest="$cache_root/toolkit/$version/$os_name-$arch_name"
   if [[ -n "$pin" ]]; then

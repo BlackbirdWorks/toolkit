@@ -40,7 +40,10 @@ func (c *SBOMCmd) Run(rt *runtime.Runtime) error {
 		}
 	}
 	if len(req) == 0 {
-		return &runtime.ExitError{Code: runtime.ExitUsage, Err: errors.New("--require must list at least one package name")}
+		return &runtime.ExitError{
+			Code: runtime.ExitUsage,
+			Err:  errors.New("--require must list at least one package name"),
+		}
 	}
 
 	failed := false
@@ -69,7 +72,11 @@ func (c *SBOMCmd) Run(rt *runtime.Runtime) error {
 			rt.Ctx, dockerBin, "buildx", "imagetools", "inspect", c.Image, "--format", "{{ json .SBOM }}",
 		).Output()
 		if err != nil {
-			gha.ErrorAnnotation(rt.Stderr, "", fmt.Sprintf("could not inspect SBOM for %s: %v", c.Image, err))
+			gha.ErrorAnnotation(
+				rt.Stderr,
+				"",
+				fmt.Sprintf("could not inspect SBOM for %s: %s", c.Image, runtime.RedactToolPath(err)),
+			)
 			failed = true
 		} else {
 			var sboms map[string]struct {

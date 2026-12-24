@@ -141,7 +141,7 @@ type PlatformDigestCmd struct {
 func (c *PlatformDigestCmd) Run(rt *runtime.Runtime) error {
 	pref, err := ResolvePlatformDigest(rt, c.Docker, c.Ref, c.Platform)
 	if err != nil {
-		gha.ErrorAnnotation(rt.Stderr, "", err.Error())
+		gha.ErrorAnnotation(rt.Stderr, "", runtime.RedactToolPath(err))
 		return &runtime.ExitError{Code: runtime.ExitFailure, Err: err, Printed: true}
 	}
 	_, _ = fmt.Fprintln(rt.Stdout, pref)
@@ -202,7 +202,7 @@ type VerifyImageCmd struct {
 func (c *VerifyImageCmd) Run(rt *runtime.Runtime) error {
 	raw, err := inspectIndexRaw(rt, c.Docker, c.Ref)
 	if err != nil {
-		gha.ErrorAnnotation(rt.Stderr, "", err.Error())
+		gha.ErrorAnnotation(rt.Stderr, "", runtime.RedactToolPath(err))
 		return &runtime.ExitError{Code: runtime.ExitFailure, Err: err, Printed: true}
 	}
 	var index struct {
@@ -246,13 +246,13 @@ func (c *VerifyImageCmd) Run(rt *runtime.Runtime) error {
 	for _, plat := range gotPlatforms {
 		pref, err := ResolvePlatformDigest(rt, c.Docker, c.Ref, plat)
 		if err != nil {
-			gha.ErrorAnnotation(rt.Stderr, "", err.Error())
+			gha.ErrorAnnotation(rt.Stderr, "", runtime.RedactToolPath(err))
 			return &runtime.ExitError{Code: runtime.ExitFailure, Err: err, Printed: true}
 		}
 		cmd := exec.CommandContext(rt.Ctx, c.Docker, "run", "--rm", "--platform", plat, pref, "--version")
 		out, err := cmd.Output()
 		if err != nil {
-			msg := fmt.Sprintf("the image %s does not run on %s: %v", pref, plat, err)
+			msg := fmt.Sprintf("the image %s does not run on %s: %s", pref, plat, runtime.RedactToolPath(err))
 			gha.ErrorAnnotation(rt.Stderr, "", msg)
 			return &runtime.ExitError{Code: runtime.ExitFailure, Err: errors.New(msg), Printed: true}
 		}
@@ -330,7 +330,7 @@ func (c *VerifyArchivesCmd) Run(rt *runtime.Runtime) error {
 
 		pref, err := ResolvePlatformDigest(rt, c.Docker, c.Ref, platform)
 		if err != nil {
-			return failArchive(rt, err.Error())
+			return failArchive(rt, runtime.RedactToolPath(err))
 		}
 		cmd := exec.CommandContext(
 			rt.Ctx,
@@ -342,7 +342,8 @@ func (c *VerifyArchivesCmd) Run(rt *runtime.Runtime) error {
 		)
 		out, err := cmd.Output()
 		if err != nil {
-			return failArchive(rt, fmt.Sprintf("binary of %s does not run on %s: %v", base, platform, err))
+			msg := runtime.RedactToolPath(err)
+			return failArchive(rt, fmt.Sprintf("binary of %s does not run on %s: %s", base, platform, msg))
 		}
 		got := strings.TrimSpace(string(out))
 		if got != wantVer {

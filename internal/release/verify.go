@@ -145,7 +145,7 @@ func (c *VerifyFilesCmd) Run(rt *runtime.Runtime) error {
 		"--certificate-identity", c.Identity,
 	)
 	if out, err := cosignCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("cosign verify-blob failed for checksums.txt: %w: %s", err, tail(out))
+		return fmt.Errorf("cosign verify-blob failed for checksums.txt: %w: %s", err, quoteOutput("cosign", out))
 	}
 
 	for _, name := range entries {
@@ -159,7 +159,7 @@ func (c *VerifyFilesCmd) Run(rt *runtime.Runtime) error {
 			"--source-digest", c.SourceDigest,
 		}
 		if out, err := exec.CommandContext(rt.Ctx, c.GH, ghArgs...).CombinedOutput(); err != nil {
-			return fmt.Errorf("no valid provenance attestation for %s: %w: %s", name, err, tail(out))
+			return fmt.Errorf("no valid provenance attestation for %s: %w: %s", name, err, quoteOutput("gh", out))
 		}
 	}
 
@@ -292,16 +292,22 @@ func (c *VerifyImagesCmd) Run(rt *runtime.Runtime) error {
 // maxToolOutput bounds how much of a failed tool's output is repeated; the end holds the reason.
 const maxToolOutput = 4096
 
-func tail(out []byte) string {
+// quoteOutput returns the end of a tool's output, safe to write to a workflow log: every line carries the
+// tool name, so none starts a "::" command, and the legacy "##[" form, read anywhere in a line, is broken up.
+func quoteOutput(tool string, out []byte) string {
 	out = bytes.TrimSpace(out)
 	if len(out) > maxToolOutput {
 		out = out[len(out)-maxToolOutput:]
 	}
-	return string(out)
+	text := strings.ReplaceAll(string(out), "##[", "## [")
+	lines := strings.FieldsFunc(text, func(r rune) bool { return r == '\n' || r == '\r' })
+	for i, line := range lines {
+		lines[i] = tool + ": " + line
+	}
+	return strings.Join(lines, "\n")
 }
 
 // runReporting runs cmd and, when it fails, writes the end of its stderr to the log.
-// Every line carries the tool name so none of it is read as a workflow command.
 func runReporting(rt *runtime.Runtime, tool string, cmd *exec.Cmd) error {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -309,13 +315,13 @@ func runReporting(rt *runtime.Runtime, tool string, cmd *exec.Cmd) error {
 	if err == nil {
 		return nil
 	}
-	msg := tail(stderr.Bytes())
+	msg := stderr.Bytes()
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
-		msg = runtime.RedactToolPath(err)
+		msg = []byte(runtime.RedactToolPath(err))
 	}
-	for _, line := range strings.FieldsFunc(msg, func(r rune) bool { return r == '\n' || r == '\r' }) {
-		_, _ = fmt.Fprintf(rt.Stderr, "%s: %s\n", tool, line)
+	if quoted := quoteOutput(tool, msg); quoted != "" {
+		_, _ = fmt.Fprintln(rt.Stderr, quoted)
 	}
 	return err
 }
