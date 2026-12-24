@@ -157,7 +157,7 @@ type PublishCmd struct {
 	Image       string `help:"Verified image reference with digest (image@sha256:...)." name:"image" required:""`
 	ReleaseID   int64  `env:"RELEASE_ID" help:"Numeric draft GitHub Release ID." name:"release-id" required:""`
 	RequiredTag string `help:"Staging tag that must exist in GHCR listing before deciding tags." name:"required-tag"`
-	Docker      string `default:"docker" env:"DOCKER" help:"Path to docker binary." name:"docker"`
+	Docker      string `default:"docker" env:"TOOLKIT_DOCKER" help:"Path to docker binary." name:"docker"`
 	Token       string `env:"GH_TOKEN,GITHUB_TOKEN" help:"GitHub API token." name:"token"`
 	APIURL      string `env:"GITHUB_API_URL" help:"Override GitHub API base URL." name:"api-url"`
 }
