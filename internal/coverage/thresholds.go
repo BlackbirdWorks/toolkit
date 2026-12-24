@@ -15,6 +15,8 @@ type thresholdRule struct {
 	pattern string
 	min     float64
 	re      *regexp.Regexp
+	// fromConfig marks rules read from --config; only those follow the config metric.
+	fromConfig bool
 }
 
 type thresholdConfig struct {
@@ -88,21 +90,30 @@ func ParseThresholdConfigFile(cfgPath string) (thresholdConfig, error) {
 			if err != nil {
 				return cfg, err
 			}
-			cfg.packageOverrides = append(cfg.packageOverrides, thresholdRule{pattern: pat, min: ov.Threshold, re: re})
+			cfg.packageOverrides = append(
+				cfg.packageOverrides,
+				thresholdRule{pattern: pat, min: ov.Threshold, re: re, fromConfig: true},
+			)
 		case strings.TrimSpace(ov.File) != "":
 			pat := strings.TrimSpace(ov.File)
 			re, err := compileSinglePattern(pat)
 			if err != nil {
 				return cfg, err
 			}
-			cfg.fileOverrides = append(cfg.fileOverrides, thresholdRule{pattern: pat, min: ov.Threshold, re: re})
+			cfg.fileOverrides = append(
+				cfg.fileOverrides,
+				thresholdRule{pattern: pat, min: ov.Threshold, re: re, fromConfig: true},
+			)
 		case strings.TrimSpace(ov.Path) != "":
 			pat := strings.TrimSpace(ov.Path)
 			re, err := compileSinglePattern(pat)
 			if err != nil {
 				return cfg, err
 			}
-			cfg.fileOverrides = append(cfg.fileOverrides, thresholdRule{pattern: pat, min: ov.Threshold, re: re})
+			cfg.fileOverrides = append(
+				cfg.fileOverrides,
+				thresholdRule{pattern: pat, min: ov.Threshold, re: re, fromConfig: true},
+			)
 		}
 	}
 
@@ -167,6 +178,7 @@ func (tc thresholdConfig) check(
 	byPkg map[string]aggCounts,
 	byFile map[string]aggCounts,
 	mods map[string]string,
+	cfgStmt bool,
 ) []string {
 	var violations []string
 
@@ -178,24 +190,31 @@ func (tc thresholdConfig) check(
 		sort.Strings(pkgs)
 		for _, pkg := range pkgs {
 			agg := byPkg[pkg]
-			got := pct(agg.linesCovered, agg.linesTotal)
 			impPkg := pkg
 			if len(mods) > 0 {
 				impPkg = toImportPath(pkg, mods)
 			}
 			minReq := tc.pkgDefault
+			stmt := cfgStmt
 			matched := false
 			for _, ov := range tc.packageOverrides {
 				if ov.re.MatchString(pkg) || ov.re.MatchString(impPkg) {
 					m := ov.min
 					minReq = &m
+					stmt = ov.fromConfig && cfgStmt
 					matched = true
 				}
 			}
-			if (matched || tc.pkgDefault != nil) && minReq != nil && got < *minReq {
+			if (matched || tc.pkgDefault != nil) && minReq != nil && agg.pct(stmt) < *minReq {
 				violations = append(
 					violations,
-					fmt.Sprintf("package %s line coverage %.2f%% is below minimum %.2f%%", pkg, got, *minReq),
+					fmt.Sprintf(
+						"package %s %s %.2f%% is below minimum %.2f%%",
+						pkg,
+						metricName(stmt),
+						agg.pct(stmt),
+						*minReq,
+					),
 				)
 			}
 		}
@@ -209,28 +228,49 @@ func (tc thresholdConfig) check(
 		sort.Strings(files)
 		for _, file := range files {
 			agg := byFile[file]
-			got := pct(agg.linesCovered, agg.linesTotal)
 			impFile := file
 			if len(mods) > 0 {
 				impFile = toImportPath(file, mods)
 			}
 			minReq := tc.fileDefault
+			stmt := cfgStmt
 			matched := false
 			for _, ov := range tc.fileOverrides {
 				if ov.re.MatchString(file) || ov.re.MatchString(impFile) {
 					m := ov.min
 					minReq = &m
+					stmt = ov.fromConfig && cfgStmt
 					matched = true
 				}
 			}
-			if (matched || tc.fileDefault != nil) && minReq != nil && got < *minReq {
+			if (matched || tc.fileDefault != nil) && minReq != nil && agg.pct(stmt) < *minReq {
 				violations = append(
 					violations,
-					fmt.Sprintf("file %s line coverage %.2f%% is below minimum %.2f%%", file, got, *minReq),
+					fmt.Sprintf(
+						"file %s %s %.2f%% is below minimum %.2f%%",
+						file,
+						metricName(stmt),
+						agg.pct(stmt),
+						*minReq,
+					),
 				)
 			}
 		}
 	}
 
 	return violations
+}
+
+func (a aggCounts) pct(stmt bool) float64 {
+	if stmt {
+		return pct(a.stmtsCovered, a.stmtsTotal)
+	}
+	return pct(a.linesCovered, a.linesTotal)
+}
+
+func metricName(stmt bool) string {
+	if stmt {
+		return "statement coverage"
+	}
+	return "line coverage"
 }

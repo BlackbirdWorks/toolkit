@@ -54,15 +54,15 @@ inputs:
     required: false
     default: ""
   config:
-    description: Path to .testcoverage.yml-compatible threshold config file.
+    description: Path to .testcoverage.yml-compatible threshold config file. Its thresholds gate statement coverage for Go profiles and line coverage for LCOV input.
     required: false
     default: ""
   package-min:
-    description: Comma-separated PATTERN=PCT per-package minimums.
+    description: Comma-separated PATTERN=PCT per-package minimums, always on line coverage.
     required: false
     default: ""
   file-min:
-    description: Comma-separated PATTERN=PCT per-file minimums.
+    description: Comma-separated PATTERN=PCT per-file minimums, always on line coverage.
     required: false
     default: ""
   check-codecov:

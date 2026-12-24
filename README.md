@@ -50,7 +50,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 |---|---|
 | `toolkit ci-ok` | `ci-ok` jobs (`semaphore`, `semaffore`, `huma-middleware`), shard gate jobs (`gopherstack`), coverage suite completeness (`semaphore`) |
 | `toolkit coverage merge` | Go profile merge (`gopherstack/cmd/covmerge`) and LCOV tracefile merge (`--format auto\|go\|lcov`) |
-| `toolkit coverage report` | Go & LCOV coverage report, Cobertura XML, Codecov sync, diff coverage, custom `--title`/`--header-file`, per-package/per-file thresholds (`--package-min`, `--file-min`, `--config`), LCOV `--include`/`--show-excluded`/`--group-depth`/`--compare`/`--files-under` |
+| `toolkit coverage report` | Go & LCOV coverage report, Cobertura XML, Codecov sync, diff coverage, custom `--title`/`--header-file`, per-package/per-file thresholds (`--package-min` and `--file-min` gate line coverage; `--config` thresholds gate statement coverage for Go profiles and line coverage for LCOV), LCOV `--include`/`--show-excluded`/`--group-depth`/`--compare`/`--files-under` |
 | `toolkit coverage check-head` | `semaphore/ci.yml` PR merge-tree check |
 | `toolkit shard packages` | `gopherstack/ci.yml` unit chunking, `gopherstack/scripts/lint-shard.sh` |
 | `toolkit shard tests` | `gopherstack/ci.yml` integration/terraform test chunking (emits `^$` and `count=0` for empty shards) |
