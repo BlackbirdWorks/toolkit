@@ -20,11 +20,14 @@ import (
 	"github.com/blackbirdworks/toolkit/internal/fuzz"
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/ghcmd"
+	"github.com/blackbirdworks/toolkit/internal/golang"
 	"github.com/blackbirdworks/toolkit/internal/lint"
 	"github.com/blackbirdworks/toolkit/internal/release"
 	"github.com/blackbirdworks/toolkit/internal/retry"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/rust"
 	"github.com/blackbirdworks/toolkit/internal/shard"
+	"github.com/blackbirdworks/toolkit/internal/step"
 )
 
 var errEarlyExit = errors.New("early exit")
@@ -73,8 +76,12 @@ func (helpFlag) BeforeReset(ctx *kong.Context) error {
 type rootCLI struct {
 	Help       helpFlag       `help:"Show context-sensitive help." name:"help" short:"h"`
 	Version    versionFlag    `help:"Print version information and exit." name:"version" short:"v"`
+	Rust       rust.Cmd       `cmd:"" help:"Rust-specific CI helpers (pgo, fuzz, coverage)." name:"rust"`
+	Go         golang.Cmd     `cmd:"" help:"Go-specific CI helpers (pgo, lint, shard, coverage, fuzz, setup-env, cache-trim, check)." name:"go"`
+	Step       step.Cmd       `cmd:"" help:"Soft-failing step runner and warning/summary reporter."`
+	PGO        rust.PGOCmd    `cmd:"" help:"Rust profile-guided optimisation (alias for 'rust pgo')." name:"pgo"`
 	CiOk       ciok.Cmd       `cmd:"" help:"Evaluate GitHub Actions needs JSON as a single required check." name:"ci-ok"`
-	Coverage   coverage.Cmd   `cmd:"" help:"Merge Go coverage profiles, write reports/Cobertura XML, and enforce floors."`
+	Coverage   coverage.Cmd   `cmd:"" help:"Merge Go/LCOV coverage profiles, write reports/Cobertura XML, and enforce floors."`
 	Shard      shard.Cmd      `cmd:"" help:"Partition Go packages, tests, and build-tag test groups across shards."`
 	Lint       lint.Cmd       `cmd:"" help:"Scope linting to changed Go packages and go.mod-impacted packages."`
 	Fuzz       fuzz.Cmd       `cmd:"" help:"Discover and run Go and Rust fuzz targets."`
