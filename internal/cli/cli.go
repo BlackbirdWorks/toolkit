@@ -211,3 +211,20 @@ func formatVersion(build BuildInfo) string {
 	}
 	return fmt.Sprintf("toolkit %s (%s)", v, strings.Join(meta, ", "))
 }
+
+// ResolveArgv0 maps specialized symlink names (such as toolkit-import-binary) to
+// their corresponding subcommand argument prefix so GoReleaser can invoke toolkit directly.
+func ResolveArgv0(argv0 string, args []string) []string {
+	base := argv0
+	if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+		base = base[idx+1:]
+	}
+	base = strings.TrimSuffix(base, ".exe")
+	if base == "toolkit-import-binary" {
+		out := make([]string, 0, len(args)+3)
+		out = append(out, "release", "import-binary", "--")
+		out = append(out, args...)
+		return out
+	}
+	return args
+}

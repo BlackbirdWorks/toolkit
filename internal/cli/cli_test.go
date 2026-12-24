@@ -322,4 +322,12 @@ func TestSplitAndExpandArgs(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("resolve argv0 maps toolkit-import-binary", func(t *testing.T) {
+		t.Parallel()
+		got := cli.ResolveArgv0("/usr/local/bin/toolkit-import-binary", []string{"zigbuild", "--target=x86_64-unknown-linux-gnu"})
+		assert.Equal(t, []string{"release", "import-binary", "--", "zigbuild", "--target=x86_64-unknown-linux-gnu"}, got)
+		same := cli.ResolveArgv0("toolkit", []string{"ci-ok"})
+		assert.Equal(t, []string{"ci-ok"}, same)
+	})
 }

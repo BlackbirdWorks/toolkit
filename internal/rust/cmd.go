@@ -5,14 +5,17 @@ package rust
 import (
 	"github.com/blackbirdworks/toolkit/internal/coverage"
 	"github.com/blackbirdworks/toolkit/internal/fuzz"
+	"github.com/blackbirdworks/toolkit/internal/release"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
 // Cmd groups all Rust-specific toolkit subcommands.
 type Cmd struct {
-	PGO      PGOCmd          `cmd:"" help:"Rust profile-guided optimisation (instrument, merge, build, adopt)."`
-	Fuzz     RustFuzzCmd     `cmd:"" help:"Discover, run, and merge corpora for cargo-fuzz targets."`
-	Coverage RustCoverageCmd `cmd:"" help:"Merge and report LCOV coverage profiles (cargo llvm-cov)."`
+	PGO            PGOCmd                    `cmd:"" help:"Rust profile-guided optimisation (instrument, merge, build, adopt)."`
+	Fuzz           RustFuzzCmd               `cmd:"" help:"Discover, run, and merge corpora for cargo-fuzz targets."`
+	Coverage       RustCoverageCmd           `cmd:"" help:"Merge and report LCOV coverage profiles (cargo llvm-cov)."`
+	ExportBinaries release.ExportBinariesCmd `cmd:"" help:"Copy GoReleaser-built binaries into <out>/<triple>/<name>." name:"export-binaries"`
+	ImportBinary   release.ImportBinaryCmd   `cmd:"" help:"Place a prebuilt binary into target/<triple>/release/<name> for GoReleaser." name:"import-binary"`
 }
 
 // RustFuzzCmd wraps fuzz subcommands with lang defaulted to "rust".

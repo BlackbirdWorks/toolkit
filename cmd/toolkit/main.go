@@ -21,7 +21,7 @@ func main() {
 
 	code := cli.Main(
 		ctx,
-		os.Args[1:],
+		cli.ResolveArgv0(os.Args[0], os.Args[1:]),
 		os.Stdin,
 		os.Stdout,
 		os.Stderr,

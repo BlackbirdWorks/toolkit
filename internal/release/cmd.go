@@ -15,4 +15,11 @@ type Cmd struct {
 	SignatureVersions SignatureVersionsCmd `cmd:"" help:"Filter GHCR package versions carrying only cosign/referrer tags of a digest." name:"signature-versions"`
 	CleanupStaging    CleanupStagingCmd    `cmd:"" help:"Delete the staging image and its signature versions from GHCR." name:"cleanup-staging"`
 	Prune             PruneCmd             `cmd:"" help:"Delete old GitHub Releases while keeping the newest N."`
+	ExportBinaries    ExportBinariesCmd    `cmd:"" help:"Copy GoReleaser-built binaries into <out>/<triple>/<name>." name:"export-binaries"`
+	ImportBinary      ImportBinaryCmd      `cmd:"" help:"Place a prebuilt binary into target/<triple>/release/<name> for GoReleaser." name:"import-binary"`
+	VerifyFiles       VerifyFilesCmd       `cmd:"" help:"Download draft release assets by ID and verify checksums, signature, and attestations." name:"verify-files"`
+	VerifyImages      VerifyImagesCmd      `cmd:"" help:"Verify cosign signatures, attestations, and platform manifests of published images." name:"verify-images"`
+	Preflight         PreflightCmd         `cmd:"" help:"Validate release preconditions (unpublished, required check, HEAD, absent tag)."`
+	DraftID           DraftIDCmd           `cmd:"" help:"Find the single draft GitHub Release ID for a tag." name:"draft-id"`
+	Publish           PublishCmd           `cmd:"" help:"Tag the verified image digest and publish the draft GitHub Release."`
 }
