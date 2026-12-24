@@ -1,0 +1,45 @@
+name: Retry Command
+description: Retry a command with configurable backoff and preserve its exit code.
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  attempts:
+    description: Maximum number of attempts.
+    required: false
+    default: "3"
+  pause:
+    description: Base pause between attempts (Go duration, e.g. 5s).
+    required: false
+    default: "5s"
+  backoff:
+    description: Backoff strategy (linear, fixed, or exponential).
+    required: false
+    default: "linear"
+  command:
+    description: Command and arguments to execute (shell-quoted).
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        ATTEMPTS: ${{ inputs.attempts }}
+        PAUSE: ${{ inputs.pause }}
+        BACKOFF: ${{ inputs.backoff }}
+        CMD_STR: ${{ inputs.command }}
+      run: |
+        set -euo pipefail
+        "$TOOLKIT_BIN" --run-args-shell "retry --attempts ${ATTEMPTS} --pause ${PAUSE} --backoff ${BACKOFF} -- ${CMD_STR}"

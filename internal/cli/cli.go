@@ -127,6 +127,14 @@ func Main(
 		return runtime.ExitFailure
 	}
 
+	if expanded, ok, expErr := expandDispatchArgs(args); ok {
+		if expErr != nil {
+			_, _ = fmt.Fprintf(stderr, "toolkit: %v\n", expErr)
+			return runtime.ExitUsage
+		}
+		args = expanded
+	}
+
 	if len(args) == 0 {
 		traceCtx, traceErr := kong.Trace(parser, nil)
 		if traceErr != nil {

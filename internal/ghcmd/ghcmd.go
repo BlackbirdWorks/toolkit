@@ -5,6 +5,7 @@ package ghcmd
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -197,27 +198,61 @@ func (c *IssueSyncCmd) Run(rt *runtime.Runtime) error {
 
 // SetupGoEnvCmd selects a writable base dir for Go temp and cache directories and writes GITHUB_ENV.
 type SetupGoEnvCmd struct {
-	PreferDir   string `default:"/mnt" help:"Preferred base directory (used if writable)." name:"prefer-dir"`
-	FallbackDir string `env:"RUNNER_TEMP" help:"Fallback base directory when prefer-dir is unavailable." name:"fallback-dir"`
+	PreferDir   string   `default:"/mnt" help:"Preferred base directory (used if writable)." name:"prefer-dir"`
+	FallbackDir string   `env:"RUNNER_TEMP" help:"Fallback base directory when prefer-dir is unavailable." name:"fallback-dir"`
+	Sudo        bool     `help:"Try sudo -n mkdir/chown on sub-directories when prefer-dir is not writable." name:"sudo"`
+	Vars        []string `default:"GOTMPDIR,TMPDIR,GOCACHE,GOLANGCI_LINT_CACHE" help:"Environment variables to export." name:"vars"`
+	SudoBin     string   `default:"sudo" hidden:"" name:"sudo-bin"`
 }
 
-// Run creates gotmp, gocache, and lintcache dirs and exports env vars to GITHUB_ENV.
-func (c *SetupGoEnvCmd) Run(rt *runtime.Runtime) error {
-	base := pickBaseDir(c.PreferDir, c.FallbackDir)
-	dirs := map[string]string{
-		"GOTMPDIR":            filepath.Join(base, "gotmp"),
-		"TMPDIR":              filepath.Join(base, "gotmp"),
-		"GOCACHE":             filepath.Join(base, "gocache"),
-		"GOLANGCI_LINT_CACHE": filepath.Join(base, "lintcache"),
+func varSubdir(name string) (string, bool) {
+	switch name {
+	case "GOTMPDIR", "TMPDIR":
+		return "gotmp", true
+	case "GOCACHE":
+		return "gocache", true
+	case "GOLANGCI_LINT_CACHE":
+		return "lintcache", true
+	default:
+		return "", false
 	}
-	for _, d := range dirs {
+}
+
+// Run creates required Go temp/cache dirs and exports selected env vars to GITHUB_ENV.
+func (c *SetupGoEnvCmd) Run(rt *runtime.Runtime) error {
+	vars := c.Vars
+	if len(vars) == 0 {
+		vars = []string{"GOTMPDIR", "TMPDIR", "GOCACHE", "GOLANGCI_LINT_CACHE"}
+	}
+	subSet := make(map[string]struct{}, 3)
+	for _, k := range vars {
+		sub, ok := varSubdir(k)
+		if !ok {
+			return &runtime.ExitError{
+				Code: runtime.ExitUsage,
+				Err:  fmt.Errorf("unknown --vars entry %q (allowed: GOTMPDIR, TMPDIR, GOCACHE, GOLANGCI_LINT_CACHE)", k),
+			}
+		}
+		subSet[sub] = struct{}{}
+	}
+	subdirs := make([]string, 0, len(subSet))
+	for _, candidate := range []string{"gotmp", "gocache", "lintcache"} {
+		if _, ok := subSet[candidate]; ok {
+			subdirs = append(subdirs, candidate)
+		}
+	}
+
+	base := c.pickBaseDir(rt, subdirs)
+	for _, sub := range subdirs {
+		d := filepath.Join(base, sub)
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return fmt.Errorf("create %s: %w", d, err)
 		}
 	}
 	envPath := rt.EnvPath()
-	for _, key := range []string{"GOTMPDIR", "TMPDIR", "GOCACHE", "GOLANGCI_LINT_CACHE"} {
-		val := dirs[key]
+	for _, key := range vars {
+		sub, _ := varSubdir(key)
+		val := filepath.Join(base, sub)
 		if err := gha.WriteEnv(envPath, key, val); err != nil {
 			return err
 		}
@@ -226,20 +261,62 @@ func (c *SetupGoEnvCmd) Run(rt *runtime.Runtime) error {
 	return nil
 }
 
-func pickBaseDir(prefer, fallback string) string {
-	for _, cand := range []string{prefer, fallback, os.TempDir()} {
+func (c *SetupGoEnvCmd) pickBaseDir(rt *runtime.Runtime, subdirs []string) string {
+	for i, cand := range []string{c.PreferDir, c.FallbackDir, os.TempDir()} {
 		if cand == "" {
 			continue
 		}
-		if info, err := os.Stat(cand); err == nil && info.IsDir() {
-			probe, err := os.CreateTemp(cand, ".toolkit-write-check-*")
-			if err == nil {
-				name := probe.Name()
-				_ = probe.Close()
-				_ = os.Remove(name)
-				return cand
-			}
+		info, err := os.Stat(cand)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		if dirWritable(cand) {
+			return cand
+		}
+		if i == 0 && c.Sudo && c.trySudoPrepare(rt, cand, subdirs) {
+			return cand
 		}
 	}
 	return os.TempDir()
+}
+
+func dirWritable(dir string) bool {
+	probe, err := os.CreateTemp(dir, ".toolkit-write-check-*")
+	if err != nil {
+		return false
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	_ = os.Remove(name)
+	return true
+}
+
+func (c *SetupGoEnvCmd) trySudoPrepare(rt *runtime.Runtime, base string, subdirs []string) bool {
+	uid := os.Getuid()
+	gid := os.Getgid()
+	if uid < 0 || gid < 0 || len(subdirs) == 0 {
+		return false
+	}
+	sudoBin := c.SudoBin
+	if sudoBin == "" {
+		sudoBin = "sudo"
+	}
+	targets := make([]string, 0, len(subdirs))
+	for _, sub := range subdirs {
+		targets = append(targets, filepath.Join(base, sub))
+	}
+	mkdirArgs := append([]string{"-n", "mkdir", "-p"}, targets...)
+	if err := exec.CommandContext(rt.Ctx, sudoBin, mkdirArgs...).Run(); err != nil {
+		return false
+	}
+	chownArgs := append([]string{"-n", "chown", fmt.Sprintf("%d:%d", uid, gid)}, targets...)
+	if err := exec.CommandContext(rt.Ctx, sudoBin, chownArgs...).Run(); err != nil {
+		return false
+	}
+	for _, t := range targets {
+		if !dirWritable(t) {
+			return false
+		}
+	}
+	return true
 }

@@ -3,11 +3,19 @@ description: Install the BlackbirdWorks toolkit CLI onto PATH and optionally run
 
 inputs:
   version:
-    description: Release tag (e.g. v0.1.0) or "source" to build from this checkout.
+    description: Release tag (e.g. v0.2.0) or "source" to build from this checkout.
     required: false
     default: ""
   args:
-    description: Optional whitespace-separated arguments to pass to toolkit.
+    description: Optional shell-quoted arguments to pass to toolkit (supports quotes and multiple lines).
+    required: false
+    default: ""
+  args-json:
+    description: Optional JSON array of arguments to pass to toolkit.
+    required: false
+    default: ""
+  args-lines:
+    description: Optional newline-separated arguments (one argument per line) to pass to toolkit.
     required: false
     default: ""
 
@@ -30,13 +38,27 @@ runs:
       run: bash "${ACTION_ROOT}/scripts/install-action.sh"
 
     - name: Run toolkit
-      if: inputs.args != ''
+      if: inputs.args != '' || inputs.args-json != '' || inputs.args-lines != ''
       shell: bash
       env:
         TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
         TOOLKIT_ARGS: ${{ inputs.args }}
+        TOOLKIT_ARGS_JSON: ${{ inputs.args-json }}
+        TOOLKIT_ARGS_LINES: ${{ inputs.args-lines }}
       run: |
         set -euo pipefail
-        set -f
-        read -r -a argv <<< "$TOOLKIT_ARGS"
-        "$TOOLKIT_BIN" "${argv[@]}"
+        set_count=0
+        [[ -n "$TOOLKIT_ARGS" ]] && set_count=$((set_count + 1))
+        [[ -n "$TOOLKIT_ARGS_JSON" ]] && set_count=$((set_count + 1))
+        [[ -n "$TOOLKIT_ARGS_LINES" ]] && set_count=$((set_count + 1))
+        if (( set_count > 1 )); then
+          echo "::error::pass only one of args, args-json, or args-lines" >&2
+          exit 2
+        fi
+        if [[ -n "$TOOLKIT_ARGS_JSON" ]]; then
+          "$TOOLKIT_BIN" --run-args-json "$TOOLKIT_ARGS_JSON"
+        elif [[ -n "$TOOLKIT_ARGS_LINES" ]]; then
+          "$TOOLKIT_BIN" --run-args-lines "$TOOLKIT_ARGS_LINES"
+        else
+          "$TOOLKIT_BIN" --run-args-shell "$TOOLKIT_ARGS"
+        fi

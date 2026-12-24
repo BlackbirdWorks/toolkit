@@ -1,0 +1,48 @@
+name: Coverage Merge
+description: Merge multiple Go or LCOV coverage profiles into a single output file.
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  profiles:
+    description: Space-separated coverage profile files, globs, or directories.
+    required: true
+  output:
+    description: Output file path.
+    required: true
+  strict-mode:
+    description: Fail if Go input profiles declare differing coverage modes.
+    required: false
+    default: "false"
+  format:
+    description: Input format (auto, go, or lcov).
+    required: false
+    default: "auto"
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        PROFILES: ${{ inputs.profiles }}
+        OUTPUT: ${{ inputs.output }}
+        STRICT_MODE: ${{ inputs.strict-mode }}
+        FORMAT: ${{ inputs.format }}
+      run: |
+        set -euo pipefail
+        args=(coverage merge --output "$OUTPUT" --format "$FORMAT")
+        [[ "$STRICT_MODE" == "true" ]] && args+=(--strict-mode)
+        set -f
+        read -r -a profs <<< "$PROFILES"
+        "$TOOLKIT_BIN" "${args[@]}" "${profs[@]}"
