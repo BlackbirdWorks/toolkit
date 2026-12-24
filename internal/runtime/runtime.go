@@ -43,6 +43,11 @@ func (r *Runtime) SummaryPath() string {
 	return gha.SummaryPath(r.LookupEnv)
 }
 
+// PathFile returns GITHUB_PATH from LookupEnv.
+func (r *Runtime) PathFile() string {
+	return gha.PathFile(r.LookupEnv)
+}
+
 // ExitError carries an explicit process exit code.
 type ExitError struct {
 	Code    int

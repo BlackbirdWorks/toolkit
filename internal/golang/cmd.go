@@ -92,5 +92,6 @@ func (c *GoFuzzRunCmd) Run(rt *runtime.Runtime) error {
 
 // GoCheckCmd groups Go-specific checks.
 type GoCheckCmd struct {
-	GoSum check.GoSumCmd `cmd:"" help:"Verify every line of every go.sum has the expected hash shape." name:"gosum"`
+	GoSum          check.GoSumCmd          `cmd:"" help:"Verify every line of every go.sum has the expected hash shape." name:"gosum"`
+	SarifNormalize check.SarifNormalizeCmd `cmd:"" help:"Normalize govulncheck binary-mode SARIF output for code scanning." name:"sarif-normalize"`
 }

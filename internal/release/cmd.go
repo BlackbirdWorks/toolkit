@@ -14,4 +14,5 @@ type Cmd struct {
 	StagingVersions   StagingVersionsCmd   `cmd:"" help:"Filter GHCR package versions that carry only staging tags." name:"staging-versions"`
 	SignatureVersions SignatureVersionsCmd `cmd:"" help:"Filter GHCR package versions carrying only cosign/referrer tags of a digest." name:"signature-versions"`
 	CleanupStaging    CleanupStagingCmd    `cmd:"" help:"Delete the staging image and its signature versions from GHCR." name:"cleanup-staging"`
+	Prune             PruneCmd             `cmd:"" help:"Delete old GitHub Releases while keeping the newest N."`
 }

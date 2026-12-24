@@ -24,10 +24,12 @@ import (
 	"github.com/blackbirdworks/toolkit/internal/lint"
 	"github.com/blackbirdworks/toolkit/internal/release"
 	"github.com/blackbirdworks/toolkit/internal/retry"
+	"github.com/blackbirdworks/toolkit/internal/runner"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 	"github.com/blackbirdworks/toolkit/internal/rust"
 	"github.com/blackbirdworks/toolkit/internal/shard"
 	"github.com/blackbirdworks/toolkit/internal/step"
+	"github.com/blackbirdworks/toolkit/internal/tool"
 )
 
 var errEarlyExit = errors.New("early exit")
@@ -79,6 +81,8 @@ type rootCLI struct {
 	Rust       rust.Cmd       `cmd:"" help:"Rust-specific CI helpers (pgo, fuzz, coverage)." name:"rust"`
 	Go         golang.Cmd     `cmd:"" help:"Go-specific CI helpers (pgo, lint, shard, coverage, fuzz, setup-env, cache-trim, check)." name:"go"`
 	Step       step.Cmd       `cmd:"" help:"Soft-failing step runner and warning/summary reporter."`
+	Tool       tool.Cmd       `cmd:"" help:"Install pinned, checksum-verified release binaries from a manifest."`
+	Runner     runner.Cmd     `cmd:"" help:"Hosted runner maintenance (swap files and disk cleanup)."`
 	PGO        rust.PGOCmd    `cmd:"" help:"Rust profile-guided optimisation (alias for 'rust pgo')." name:"pgo"`
 	CiOk       ciok.Cmd       `cmd:"" help:"Evaluate GitHub Actions needs JSON as a single required check." name:"ci-ok"`
 	Coverage   coverage.Cmd   `cmd:"" help:"Merge Go/LCOV coverage profiles, write reports/Cobertura XML, and enforce floors."`

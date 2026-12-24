@@ -11,6 +11,8 @@ require (
 	golang.org/x/tools v0.42.0
 )
 
+require github.com/ulikunitz/xz v0.5.18 // indirect
+
 require (
 	github.com/google/go-github/v83 v83.0.0
 	github.com/google/go-querystring v1.2.0 // indirect

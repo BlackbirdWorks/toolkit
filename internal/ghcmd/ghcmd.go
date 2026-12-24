@@ -21,6 +21,7 @@ type Cmd struct {
 	PRComment  PRCommentCmd  `cmd:"" help:"Create or update a sticky pull request comment matched by marker." name:"pr-comment"`
 	IssueSync  IssueSyncCmd  `cmd:"" help:"Open, update, or close a tracking issue matched by exact title." name:"issue-sync"`
 	SetupGoEnv SetupGoEnvCmd `cmd:"" help:"Pick a writable disk dir for Go temp/cache files and write GITHUB_ENV." name:"setup-go-env"`
+	Drift      DriftCmd      `cmd:"" help:"Compare regenerated files against committed files and fail or open a PR on drift."`
 }
 
 // PRCommentCmd creates or updates a single PR comment containing a marker prefix.
