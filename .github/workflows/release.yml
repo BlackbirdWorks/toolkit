@@ -113,3 +113,18 @@ jobs:
           distribution: goreleaser
           version: "~> v2"
           args: release --clean
+      - name: Publish the value callers pin
+        if: needs.plan.outputs.dry-run == 'false'
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          sum="$(sha256sum dist/checksums.txt | awk '{ print $1 }')"
+          {
+            echo "Pin toolkit ${TAG} with:"
+            echo
+            echo '```yaml'
+            echo "version: ${TAG}"
+            echo "checksums-sha256: ${sum}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -3,6 +3,8 @@
 # Resolution order:
 #   1. Prebuilt release binary from GitHub Releases (when INPUT_VERSION is vX.Y.Z, or ACTION_ROOT/VERSION
 #      contains vX.Y.Z and INPUT_VERSION != "source"), verified via checksums.txt sha256.
+#      With INPUT_CHECKSUMS_SHA256 the checksums.txt itself must match that value, and any failure is fatal.
+#      INPUT_REQUIRE_CHECKSUM=true refuses to install a release without it.
 #   2. Cached or fresh `go build ./cmd/toolkit` from ACTION_ROOT (fallback when unreleased or source requested).
 set -euo pipefail
 
@@ -10,6 +12,26 @@ action_root="${ACTION_ROOT:?ACTION_ROOT must be set}"
 req_version="${INPUT_VERSION:-}"
 cache_root="${RUNNER_TOOL_CACHE:-${RUNNER_TEMP:-/tmp}}"
 write_bin="${WRITE_BIN_OUTPUT:-1}"
+pin="$(printf '%s' "${INPUT_CHECKSUMS_SHA256:-}" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+require_pin="${INPUT_REQUIRE_CHECKSUM:-false}"
+[[ -n "$require_pin" ]] || require_pin=false
+
+if [[ "$require_pin" != "true" && "$require_pin" != "false" ]]; then
+  echo "::error::require-checksum must be true or false" >&2
+  exit 1
+fi
+if [[ -n "$pin" && ! "$pin" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "::error::checksums-sha256 must be 64 hexadecimal characters" >&2
+  exit 1
+fi
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print $1 }'
+  else
+    shasum -a 256 "$1" | awk '{ print $1 }'
+  fi
+}
 
 detect_os() {
   case "$(uname -s)" in
@@ -55,6 +77,15 @@ fi
 
 if [[ "$req_version" != "source" && "$version" =~ $semver_re ]]; then
   dest="$cache_root/toolkit/$version/$os_name-$arch_name"
+  if [[ -n "$pin" ]]; then
+    # Only a verified install is ever stored under the pin.
+    dest="$dest-$pin"
+  elif [[ "$require_pin" == "true" ]]; then
+    echo "::error::checksums-sha256 is required (require-checksum is true)" >&2
+    exit 1
+  else
+    echo "::warning::toolkit $version is not pinned by checksums-sha256; a replaced release would be accepted" >&2
+  fi
   if [[ -x "$dest/toolkit" || -x "$dest/toolkit.exe" ]]; then
     publish_bin "$dest"
     exit 0
@@ -83,17 +114,22 @@ if [[ "$req_version" != "source" && "$version" =~ $semver_re ]]; then
     downloaded=1
   fi
 
+  if [[ "$downloaded" != "1" && -n "$pin" ]]; then
+    echo "::error::cannot download toolkit $version, which checksums-sha256 pins" >&2
+    exit 1
+  fi
+
   if [[ "$downloaded" == "1" ]]; then
+    if [[ -n "$pin" && "$(sha256_of "$tmp/checksums.txt")" != "$pin" ]]; then
+      echo "::error::checksums.txt does not match checksums-sha256 for $version" >&2
+      exit 1
+    fi
     expected="$(awk -v f="$archive" '$2 == f { print $1 }' "$tmp/checksums.txt")"
     if [[ -z "$expected" ]]; then
       echo "::error::checksums.txt does not contain an entry for $archive" >&2
       exit 1
     fi
-    if command -v sha256sum >/dev/null 2>&1; then
-      actual="$(sha256sum "$tmp/$archive" | awk '{ print $1 }')"
-    else
-      actual="$(shasum -a 256 "$tmp/$archive" | awk '{ print $1 }')"
-    fi
+    actual="$(sha256_of "$tmp/$archive")"
     if [[ "$actual" != "$expected" ]]; then
       echo "::error::checksum mismatch for $archive (expected $expected, got $actual)" >&2
       exit 1

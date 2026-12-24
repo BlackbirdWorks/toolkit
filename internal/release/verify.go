@@ -2,6 +2,7 @@ package release
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -36,8 +37,8 @@ type VerifyFilesCmd struct {
 	Expect       []string `help:"Glob pattern that at least one listed file must match (repeatable)." name:"expect"`
 	OutDir       string   `help:"Optional directory to retain downloaded assets." name:"out-dir"`
 	MinGHVersion string   `help:"Require installed gh CLI to be at least this semver version." name:"min-gh-version"`
-	Cosign       string   `default:"cosign" env:"COSIGN" help:"Path to cosign binary." name:"cosign"`
-	GH           string   `default:"gh" env:"GH" help:"Path to gh binary." name:"gh"`
+	Cosign       string   `default:"cosign" env:"TOOLKIT_COSIGN" help:"Path to cosign binary." name:"cosign"`
+	GH           string   `default:"gh" env:"TOOLKIT_GH" help:"Path to gh binary." name:"gh"`
 	Token        string   `env:"GH_TOKEN,GITHUB_TOKEN" help:"GitHub API token." name:"token"`
 	APIURL       string   `env:"GITHUB_API_URL" help:"Override GitHub API base URL." name:"api-url"`
 }
@@ -144,7 +145,7 @@ func (c *VerifyFilesCmd) Run(rt *runtime.Runtime) error {
 		"--certificate-identity", c.Identity,
 	)
 	if out, err := cosignCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("cosign verify-blob failed for checksums.txt: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("cosign verify-blob failed for checksums.txt: %w: %s", err, tail(out))
 	}
 
 	for _, name := range entries {
@@ -158,7 +159,7 @@ func (c *VerifyFilesCmd) Run(rt *runtime.Runtime) error {
 			"--source-digest", c.SourceDigest,
 		}
 		if out, err := exec.CommandContext(rt.Ctx, c.GH, ghArgs...).CombinedOutput(); err != nil {
-			return fmt.Errorf("no valid provenance attestation for %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+			return fmt.Errorf("no valid provenance attestation for %s: %w: %s", name, err, tail(out))
 		}
 	}
 
@@ -219,9 +220,9 @@ type VerifyImagesCmd struct {
 	SourceDigest string   `env:"COMMIT" help:"Expected provenance source commit digest." name:"source-digest" required:""`
 	Platforms    []string `default:"linux/amd64,linux/arm64" help:"Required platforms in each image index." name:"platform"`
 	MinGHVersion string   `help:"Require installed gh CLI to be at least this semver version." name:"min-gh-version"`
-	Cosign       string   `default:"cosign" env:"COSIGN" help:"Path to cosign binary." name:"cosign"`
-	GH           string   `default:"gh" env:"GH" help:"Path to gh binary." name:"gh"`
-	Docker       string   `default:"docker" env:"DOCKER" help:"Path to docker binary." name:"docker"`
+	Cosign       string   `default:"cosign" env:"TOOLKIT_COSIGN" help:"Path to cosign binary." name:"cosign"`
+	GH           string   `default:"gh" env:"TOOLKIT_GH" help:"Path to gh binary." name:"gh"`
+	Docker       string   `default:"docker" env:"TOOLKIT_DOCKER" help:"Path to docker binary." name:"docker"`
 }
 
 // Run verifies all images before returning an error if any failed.
@@ -248,32 +249,34 @@ func (c *VerifyImagesCmd) Run(rt *runtime.Runtime) error {
 		ref := img.Name + "@" + img.Digest
 		_, _ = fmt.Fprintf(rt.Stdout, "== %s\n", ref)
 
-		if err := exec.CommandContext(rt.Ctx, c.Cosign, "verify", ref,
+		if err := runReporting(rt, "cosign", exec.CommandContext(rt.Ctx, c.Cosign, "verify", ref,
 			"--certificate-oidc-issuer", c.Issuer,
 			"--certificate-identity", c.Identity,
-		).Run(); err != nil {
+		)); err != nil {
 			gha.ErrorAnnotation(rt.Stderr, "", fmt.Sprintf("no valid cosign signature for %s", ref))
 			failed = true
 		}
 
-		if err := exec.CommandContext(rt.Ctx, c.GH, "attestation", "verify", "oci://"+ref,
+		if err := runReporting(rt, "gh", exec.CommandContext(rt.Ctx, c.GH, "attestation", "verify", "oci://"+ref,
 			"--repo", c.Repo,
 			"--cert-identity", c.Identity,
 			"--cert-oidc-issuer", c.Issuer,
 			"--source-ref", c.SourceRef,
 			"--source-digest", c.SourceDigest,
-		).Run(); err != nil {
+		)); err != nil {
 			gha.ErrorAnnotation(rt.Stderr, "", fmt.Sprintf("no valid provenance attestation for %s", ref))
 			failed = true
 		}
 
-		inspOut, inspErr := exec.CommandContext(rt.Ctx, c.Docker, "buildx", "imagetools", "inspect", ref, "--raw").Output()
-		if inspErr != nil {
+		var inspOut bytes.Buffer
+		inspect := exec.CommandContext(rt.Ctx, c.Docker, "buildx", "imagetools", "inspect", ref, "--raw")
+		inspect.Stdout = &inspOut
+		if inspErr := runReporting(rt, "docker", inspect); inspErr != nil {
 			gha.ErrorAnnotation(rt.Stderr, "", fmt.Sprintf("could not inspect image index %s", ref))
 			failed = true
 			continue
 		}
-		if err := verifyIndexPlatforms(inspOut, c.Platforms); err != nil {
+		if err := verifyIndexPlatforms(inspOut.Bytes(), c.Platforms); err != nil {
 			gha.ErrorAnnotation(rt.Stderr, "", fmt.Sprintf("%s: %v", ref, err))
 			failed = true
 		}
@@ -284,6 +287,37 @@ func (c *VerifyImagesCmd) Run(rt *runtime.Runtime) error {
 	}
 	_, _ = fmt.Fprintf(rt.Stdout, "verified %d image(s)\n", len(images))
 	return nil
+}
+
+// maxToolOutput bounds how much of a failed tool's output is repeated; the end holds the reason.
+const maxToolOutput = 4096
+
+func tail(out []byte) string {
+	out = bytes.TrimSpace(out)
+	if len(out) > maxToolOutput {
+		out = out[len(out)-maxToolOutput:]
+	}
+	return string(out)
+}
+
+// runReporting runs cmd and, when it fails, writes the end of its stderr to the log.
+// Every line carries the tool name so none of it is read as a workflow command.
+func runReporting(rt *runtime.Runtime, tool string, cmd *exec.Cmd) error {
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	msg := tail(stderr.Bytes())
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		msg = runtime.RedactToolPath(err)
+	}
+	for _, line := range strings.FieldsFunc(msg, func(r rune) bool { return r == '\n' || r == '\r' }) {
+		_, _ = fmt.Fprintf(rt.Stderr, "%s: %s\n", tool, line)
+	}
+	return err
 }
 
 func verifyIndexPlatforms(raw []byte, want []string) error {
@@ -319,7 +353,7 @@ func verifyIndexPlatforms(raw []byte, want []string) error {
 func checkMinGHVersion(rt *runtime.Runtime, ghBin, minVer string) error {
 	out, err := exec.CommandContext(rt.Ctx, ghBin, "--version").Output()
 	if err != nil {
-		return fmt.Errorf("run %s --version: %w", ghBin, err)
+		return fmt.Errorf("run gh --version: %w", err)
 	}
 	got, ok := parseVersionTuple(string(out))
 	if !ok {

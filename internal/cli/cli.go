@@ -187,7 +187,7 @@ func Main(
 
 	if err := kctx.Run(rt); err != nil {
 		if !runtime.IsPrinted(err) {
-			_, _ = fmt.Fprintf(stderr, "toolkit: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "toolkit: %s\n", runtime.RedactToolPath(err))
 		}
 		return runtime.ExitCodeOf(err)
 	}

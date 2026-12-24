@@ -33,6 +33,35 @@ The root and `actions/setup` actions accept one of:
     summary: "true"
 ```
 
+### Pinning the binary
+
+A commit pin covers the action's files, not the release archive it downloads: the archive is checked against `checksums.txt` of the same release, which whoever can replace a release can replace too. Put the SHA-256 of that `checksums.txt` in your workflow and every action refuses anything else:
+
+```yaml
+- uses: BlackbirdWorks/toolkit@<commit SHA of the release tag>
+  with:
+    version: v0.2.2
+    checksums-sha256: <value for v0.2.2>
+    require-checksum: "true"
+    args: check gosum
+```
+
+- `checksums-sha256` covers all platforms. With it, a mismatch or a failed download stops the step (there is no fallback to a source build), and a previously cached unpinned binary is not reused.
+- `require-checksum: "true"` also fails the step when `checksums-sha256` is missing. Without either input the action installs as before and prints a warning.
+- `version: source` builds from the pinned commit instead (needs Go); no checksum applies.
+
+Each release run prints the value in its job summary. To read it yourself, or to refresh it when moving to a new version:
+
+```bash
+gh release download v0.2.2 --repo BlackbirdWorks/toolkit --pattern checksums.txt --output - | sha256sum
+```
+
+Update bots do not recompute this value: change `version`, the commit SHA and `checksums-sha256` in the same pull request.
+
+### Tool paths
+
+`release`, `docker` and `check sbom` take the paths of `gh`, `cosign` and `docker` from the flags `--gh`, `--cosign` and `--docker`, or from `TOOLKIT_GH`, `TOOLKIT_COSIGN` and `TOOLKIT_DOCKER`. The plain `GH`, `COSIGN` and `DOCKER` variables are ignored.
+
 All actions download verified release archives from GitHub Releases when a semver tag (`vX.Y.Z`) is specified (or present in `VERSION`), and fall back cleanly to a cached `go build ./cmd/toolkit` when running from source.
 
 ## Language Subcommand Groups

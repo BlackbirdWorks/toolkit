@@ -40,7 +40,7 @@ type PullCmd struct {
 	Pause       time.Duration `default:"5s" help:"Linear retry pause base." name:"pause"`
 	Concurrency int           `default:"4" help:"Maximum concurrent pulls." name:"concurrency"`
 	FailOnError bool          `help:"Fail instead of warning when an image cannot be pulled." name:"fail-on-error"`
-	Docker      string        `default:"docker" env:"DOCKER" help:"Docker CLI binary." name:"docker"`
+	Docker      string        `default:"docker" env:"TOOLKIT_DOCKER" help:"Docker CLI binary." name:"docker"`
 }
 
 // Run executes parallel image pulls.
@@ -134,7 +134,7 @@ func extractImageFromFile(spec string) (string, error) {
 type PlatformDigestCmd struct {
 	Ref      string `arg:"" help:"Image reference by digest (image@sha256:...)."`
 	Platform string `arg:"" help:"Target platform (os/arch)."`
-	Docker   string `default:"docker" env:"DOCKER" help:"Docker CLI binary." name:"docker"`
+	Docker   string `default:"docker" env:"TOOLKIT_DOCKER" help:"Docker CLI binary." name:"docker"`
 }
 
 // Run prints <repo>@<platform-digest>.
@@ -195,7 +195,7 @@ type VerifyImageCmd struct {
 	Version   string   `arg:"" help:"Expected version without leading v."`
 	Prefix    string   `default:"semaffore" help:"Expected binary name prefix printed by --version (empty for bare version)." name:"prefix"`
 	Platforms []string `default:"linux/amd64,linux/arm64" help:"Exact expected platform list." name:"platforms"`
-	Docker    string   `default:"docker" env:"DOCKER" help:"Docker CLI binary." name:"docker"`
+	Docker    string   `default:"docker" env:"TOOLKIT_DOCKER" help:"Docker CLI binary." name:"docker"`
 }
 
 // Run verifies the published image index and each platform container.
@@ -274,7 +274,7 @@ type VerifyArchivesCmd struct {
 	Version string `arg:"" help:"Expected version without leading v."`
 	Binary  string `default:"semaffore" help:"Binary filename inside each archive." name:"binary"`
 	Prefix  string `default:"semaffore" help:"Expected binary name prefix printed by --version." name:"prefix"`
-	Docker  string `default:"docker" env:"DOCKER" help:"Docker CLI binary." name:"docker"`
+	Docker  string `default:"docker" env:"TOOLKIT_DOCKER" help:"Docker CLI binary." name:"docker"`
 }
 
 // Run verifies all expected Linux archives.

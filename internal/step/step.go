@@ -57,7 +57,7 @@ func (c *SoftCmd) Run(rt *runtime.Runtime) error {
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			status = exitErr.ExitCode()
+			status = runtime.ProcessExitCode(exitErr)
 		} else {
 			status = runtime.ExitFailure
 			_, _ = fmt.Fprintf(mw, "%v\n", err)
@@ -120,7 +120,7 @@ func ExtractCause(output, title string, status int) string {
 // ReportCmd reports outcomes and causes from soft-failing steps without failing the job.
 type ReportCmd struct {
 	Title      string   `default:"PGO" help:"Warning annotation title." name:"title"`
-	Steps      []string `help:"Step entry as name=outcome=cause (repeatable)." name:"step"`
+	Steps      []string `help:"Step entry as name=outcome=cause (repeatable)." name:"step" sep:"none"`
 	FromNeeds  string   `help:"GitHub Actions needs JSON whose job outputs carry failures." name:"from-needs"`
 	OutputName string   `default:"pgo-failed" help:"Job output key read from each job in --from-needs." name:"output-name"`
 }

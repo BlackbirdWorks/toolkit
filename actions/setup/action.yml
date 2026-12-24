@@ -2,6 +2,14 @@ name: Setup BlackbirdWorks Toolkit
 description: Install the BlackbirdWorks toolkit CLI onto PATH and optionally run a subcommand.
 
 inputs:
+  checksums-sha256:
+    description: SHA-256 of the checksums.txt of the toolkit release. When set, nothing that does not match it runs.
+    required: false
+    default: ""
+  require-checksum:
+    description: '"true" refuses to install a released binary without checksums-sha256.'
+    required: false
+    default: "false"
   version:
     description: Release tag (e.g. v0.2.0) or "source" to build from this checkout.
     required: false
@@ -33,6 +41,8 @@ runs:
       env:
         ACTION_ROOT: ${{ github.action_path }}/../..
         INPUT_VERSION: ${{ inputs.version }}
+        INPUT_CHECKSUMS_SHA256: ${{ inputs.checksums-sha256 }}
+        INPUT_REQUIRE_CHECKSUM: ${{ inputs.require-checksum }}
         GH_TOKEN: ${{ github.token }}
         WRITE_BIN_OUTPUT: "1"
       run: bash "${ACTION_ROOT}/scripts/install-action.sh"

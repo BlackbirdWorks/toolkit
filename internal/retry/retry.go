@@ -49,7 +49,7 @@ func (c *Cmd) Run(rt *runtime.Runtime) error {
 		lastErr = err
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
-			lastCode = exitErr.ExitCode()
+			lastCode = runtime.ProcessExitCode(exitErr)
 		} else {
 			lastCode = runtime.ExitFailure
 			_, _ = fmt.Fprintf(rt.Stderr, "retry: %v\n", err)

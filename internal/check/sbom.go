@@ -20,7 +20,7 @@ type SBOMCmd struct {
 	Require   []string `help:"Required exact package names (repeatable or comma-separated)." name:"require" required:""`
 	Image     string   `help:"Container image reference to inspect for per-platform SPDX SBOMs." name:"image"`
 	Platforms []string `help:"Platforms to verify when --image is set (e.g. linux/amd64)." name:"platform"`
-	Docker    string   `default:"docker" env:"DOCKER" help:"Docker CLI binary." name:"docker"`
+	Docker    string   `default:"docker" env:"TOOLKIT_DOCKER" help:"Docker CLI binary." name:"docker"`
 }
 
 // Run validates all specified SBOM files and/or image platform SBOMs.
