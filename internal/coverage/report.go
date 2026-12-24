@@ -48,11 +48,26 @@ type ReportCmd struct {
 	TargetLine       float64  `help:"Optional target line coverage percentage for displaying remaining lines needed." name:"target-line"`
 	DiffBase         string   `help:"Compute new-code coverage against this git base ref (git diff <base>...HEAD)." name:"diff-base"`
 	MinNewCode       *float64 `help:"Fail if new-code statement coverage percentage is below this value." name:"min-new-code"`
+	Format           string   `default:"auto" enum:"auto,go,lcov" help:"Input format: auto, go, or lcov." name:"format"`
+	Title            string   `default:"## Coverage" help:"Markdown heading for the coverage summary." name:"title"`
+	HeaderFile       string   `help:"Optional Markdown file prepended before the summary heading." name:"header-file"`
+	PackageMin       []string `help:"Per-package line coverage minimum as PATTERN=PCT (repeatable)." name:"package-min"`
+	FileMin          []string `help:"Per-file line coverage minimum as PATTERN=PCT (repeatable)." name:"file-min"`
+	Config           string   `help:"Optional .testcoverage.yml-compatible threshold config file." name:"config"`
+	Include          []string `help:"Include only files matching these glob patterns (repeatable, LCOV mode)." name:"include"`
+	ShowExcluded     bool     `help:"Show excluded groups in the summary table marked (not in the total)." name:"show-excluded"`
+	GroupDepth       int      `help:"Group table rows by the first N path segments (LCOV mode)." name:"group-depth"`
+	Compare          []string `help:"Extra comparison column as LABEL=FILE (repeatable, LCOV mode)." name:"compare"`
+	FilesUnder       *float64 `help:"List files strictly below this coverage percentage with uncovered line ranges (LCOV mode)." name:"files-under"`
 }
 
 // Run executes coverage report generation and threshold checks.
 func (c *ReportCmd) Run(rt *runtime.Runtime) error {
-	profilePaths, err := ExpandProfiles(c.Profiles)
+	profilePaths, err := ExpandProfilesWithFormat(c.Profiles, c.Format)
+	if err != nil {
+		return err
+	}
+	format, err := DetectFormat(c.Format, profilePaths)
 	if err != nil {
 		return err
 	}
@@ -61,10 +76,16 @@ func (c *ReportCmd) Run(rt *runtime.Runtime) error {
 		return fmt.Errorf("resolve root %s: %w", c.Root, err)
 	}
 
+	thCfg, err := loadThresholdConfig(c)
+	if err != nil {
+		return err
+	}
+
 	pats, err := c.loadExclusionPatterns()
 	if err != nil {
 		return err
 	}
+	pats = append(pats, thCfg.excludePatterns...)
 	if c.CheckCodecov != "" {
 		if err := CheckCodecov(c.CheckCodecov, pats); err != nil {
 			gha.ErrorAnnotation(rt.Stderr, c.CheckCodecov, err.Error())
@@ -78,6 +99,10 @@ func (c *ReportCmd) Run(rt *runtime.Runtime) error {
 		if err != nil {
 			return err
 		}
+	}
+
+	if format == "lcov" {
+		return c.runLCOV(rt, profilePaths, rootAbs, excl)
 	}
 
 	mods, err := DiscoverModules(rootAbs)
@@ -135,6 +160,17 @@ func (c *ReportCmd) Run(rt *runtime.Runtime) error {
 	linePct := pct(total.linesCovered, total.linesTotal)
 	stmtPct := pct(total.stmtsCovered, total.stmtsTotal)
 	md := buildSummaryMarkdown(total, excludedCount, unlistedGen, diffSum, stats, c)
+	if c.HeaderFile != "" {
+		hdr, hErr := os.ReadFile(c.HeaderFile)
+		if hErr != nil {
+			return fmt.Errorf("read --header-file %s: %w", c.HeaderFile, hErr)
+		}
+		prefix := string(hdr)
+		if len(prefix) > 0 && !strings.HasSuffix(prefix, "\n") {
+			prefix += "\n"
+		}
+		md = prefix + "\n" + md
+	}
 
 	if c.Summary != "" {
 		if err := writeTextFile(c.Summary, md); err != nil {
@@ -162,9 +198,13 @@ func (c *ReportCmd) Run(rt *runtime.Runtime) error {
 		gha.ErrorAnnotation(rt.Stderr, "", msg)
 		failMsgs = append(failMsgs, msg)
 	}
-	if c.MinLine != nil && linePct < *c.MinLine {
+	minLine := c.MinLine
+	if minLine == nil && thCfg.total != nil {
+		minLine = thCfg.total
+	}
+	if minLine != nil && linePct < *minLine {
 		passed = false
-		msg := fmt.Sprintf("total line coverage %.2f%% is below minimum %.2f%%", linePct, *c.MinLine)
+		msg := fmt.Sprintf("total line coverage %.2f%% is below minimum %.2f%%", linePct, *minLine)
 		gha.ErrorAnnotation(rt.Stderr, "", msg)
 		failMsgs = append(failMsgs, msg)
 	}
@@ -182,6 +222,23 @@ func (c *ReportCmd) Run(rt *runtime.Runtime) error {
 			gha.ErrorAnnotation(rt.Stderr, "", msg)
 			failMsgs = append(failMsgs, msg)
 		}
+	}
+	byPkg := aggregateByPackage(stats)
+	byFile := make(map[string]aggCounts, len(stats))
+	for file, fs := range stats {
+		var agg aggCounts
+		agg.linesTotal = len(fs.hits)
+		for _, hits := range fs.hits {
+			if hits > 0 {
+				agg.linesCovered++
+			}
+		}
+		byFile[file] = agg
+	}
+	for _, msg := range thCfg.check(byPkg, byFile, mods) {
+		passed = false
+		gha.ErrorAnnotation(rt.Stderr, "", msg)
+		failMsgs = append(failMsgs, msg)
 	}
 
 	newCodeStr := "N/A"
@@ -405,7 +462,11 @@ func buildSummaryMarkdown(
 	stmtPct := pct(total.stmtsCovered, total.stmtsTotal)
 
 	var b strings.Builder
-	b.WriteString("## Coverage\n\n")
+	heading := c.Title
+	if heading == "" {
+		heading = "## Coverage"
+	}
+	b.WriteString(heading + "\n\n")
 	exclNote := ""
 	if !c.NoExclude && excludedCount > 0 {
 		if c.ExcludeFile != "" {

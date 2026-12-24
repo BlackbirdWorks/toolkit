@@ -20,19 +20,47 @@ type Cmd struct {
 	CheckHead CheckHeadCmd `cmd:"" help:"Check whether the checked-out PR merge tree matches the PR head tree." name:"check-head"`
 }
 
-// MergeCmd merges Go coverage profiles into one deduplicated profile.
+// MergeCmd merges Go or LCOV coverage profiles into one deduplicated profile.
 type MergeCmd struct {
 	Profiles   []string `arg:"" help:"Coverage profile files, globs, or directories."`
 	Output     string   `help:"Output file path (default: stdout)." name:"output" short:"o"`
-	StrictMode bool     `help:"Fail if input profiles declare differing coverage modes." name:"strict-mode"`
+	StrictMode bool     `help:"Fail if Go input profiles declare differing coverage modes." name:"strict-mode"`
+	Format     string   `default:"auto" enum:"auto,go,lcov" help:"Input format: auto, go, or lcov." name:"format"`
 }
 
 // Run executes coverage profile merging.
 func (c *MergeCmd) Run(rt *runtime.Runtime) error {
-	paths, err := ExpandProfiles(c.Profiles)
+	paths, err := ExpandProfilesWithFormat(c.Profiles, c.Format)
 	if err != nil {
 		return err
 	}
+	format, err := DetectFormat(c.Format, paths)
+	if err != nil {
+		return err
+	}
+	if format == "lcov" {
+		lcovData, lErr := ReadLCOVFiles(paths)
+		if lErr != nil {
+			return lErr
+		}
+		if c.Output == "" {
+			return WriteLCOV(rt.Stdout, lcovData)
+		}
+		if err := os.MkdirAll(filepath.Dir(c.Output), 0o755); err != nil {
+			return fmt.Errorf("create output directory: %w", err)
+		}
+		f, err := os.Create(c.Output)
+		if err != nil {
+			return fmt.Errorf("create %s: %w", c.Output, err)
+		}
+		writeErr := WriteLCOV(f, lcovData)
+		closeErr := f.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		return closeErr
+	}
+
 	bc, err := readProfiles(paths, nil, c.StrictMode)
 	if err != nil {
 		return err
@@ -47,8 +75,12 @@ func (c *MergeCmd) Run(rt *runtime.Runtime) error {
 	if err != nil {
 		return fmt.Errorf("create %s: %w", c.Output, err)
 	}
-	defer f.Close()
-	return writeMergedProfile(f, bc.mode, bc, false, nil)
+	writeErr := writeMergedProfile(f, bc.mode, bc, false, nil)
+	closeErr := f.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	return closeErr
 }
 
 // CheckHeadCmd checks whether HEAD^{tree} matches HEAD^2^{tree} on pull_request events.
