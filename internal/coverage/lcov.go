@@ -583,7 +583,7 @@ func (c *ReportCmd) runLCOV(rt *runtime.Runtime, profilePaths []string, rootAbs 
 		fc, ft := sumLCOV(map[string]map[int]int64{f: lines})
 		fileAgg[f] = aggCounts{linesCovered: fc, linesTotal: ft}
 	}
-	for _, msg := range thCfg.check(groupAgg, fileAgg, nil) {
+	for _, msg := range thCfg.check(groupAgg, fileAgg, nil, false) {
 		passed = false
 		gha.ErrorAnnotation(rt.Stderr, "", msg)
 		failMsgs = append(failMsgs, msg)

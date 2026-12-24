@@ -51,9 +51,9 @@ type ReportCmd struct {
 	Format           string   `default:"auto" enum:"auto,go,lcov" help:"Input format: auto, go, or lcov." name:"format"`
 	Title            string   `default:"## Coverage" help:"Markdown heading for the coverage summary." name:"title"`
 	HeaderFile       string   `help:"Optional Markdown file prepended before the summary heading." name:"header-file"`
-	PackageMin       []string `help:"Per-package line coverage minimum as PATTERN=PCT (repeatable)." name:"package-min"`
-	FileMin          []string `help:"Per-file line coverage minimum as PATTERN=PCT (repeatable)." name:"file-min"`
-	Config           string   `help:"Optional .testcoverage.yml-compatible threshold config file." name:"config"`
+	PackageMin       []string `help:"Per-package line coverage minimum as PATTERN=PCT (repeatable); always line coverage." name:"package-min"`
+	FileMin          []string `help:"Per-file line coverage minimum as PATTERN=PCT (repeatable); always line coverage." name:"file-min"`
+	Config           string   `help:"Optional .testcoverage.yml-compatible threshold config file; its thresholds gate statement coverage for Go profiles and line coverage for LCOV." name:"config"`
 	Include          []string `help:"Include only files matching these glob patterns (repeatable, LCOV mode)." name:"include"`
 	ShowExcluded     bool     `help:"Show excluded groups in the summary table marked (not in the total)." name:"show-excluded"`
 	GroupDepth       int      `help:"Group table rows by the first N path segments (LCOV mode)." name:"group-depth"`
@@ -198,19 +198,19 @@ func (c *ReportCmd) Run(rt *runtime.Runtime) error {
 		gha.ErrorAnnotation(rt.Stderr, "", msg)
 		failMsgs = append(failMsgs, msg)
 	}
-	minLine := c.MinLine
-	if minLine == nil && thCfg.total != nil {
-		minLine = thCfg.total
-	}
-	if minLine != nil && linePct < *minLine {
+	if c.MinLine != nil && linePct < *c.MinLine {
 		passed = false
-		msg := fmt.Sprintf("total line coverage %.2f%% is below minimum %.2f%%", linePct, *minLine)
+		msg := fmt.Sprintf("total line coverage %.2f%% is below minimum %.2f%%", linePct, *c.MinLine)
 		gha.ErrorAnnotation(rt.Stderr, "", msg)
 		failMsgs = append(failMsgs, msg)
 	}
-	if c.MinStmt != nil && stmtPct < *c.MinStmt {
+	minStmt := c.MinStmt
+	if minStmt == nil {
+		minStmt = thCfg.total
+	}
+	if minStmt != nil && stmtPct < *minStmt {
 		passed = false
-		msg := fmt.Sprintf("total statement coverage %.2f%% is below minimum %.2f%%", stmtPct, *c.MinStmt)
+		msg := fmt.Sprintf("total statement coverage %.2f%% is below minimum %.2f%%", stmtPct, *minStmt)
 		gha.ErrorAnnotation(rt.Stderr, "", msg)
 		failMsgs = append(failMsgs, msg)
 	}
@@ -226,8 +226,7 @@ func (c *ReportCmd) Run(rt *runtime.Runtime) error {
 	byPkg := aggregateByPackage(stats)
 	byFile := make(map[string]aggCounts, len(stats))
 	for file, fs := range stats {
-		var agg aggCounts
-		agg.linesTotal = len(fs.hits)
+		agg := aggCounts{linesTotal: len(fs.hits), stmtsTotal: fs.stmtsTotal, stmtsCovered: fs.stmtsCovered}
 		for _, hits := range fs.hits {
 			if hits > 0 {
 				agg.linesCovered++
@@ -235,7 +234,7 @@ func (c *ReportCmd) Run(rt *runtime.Runtime) error {
 		}
 		byFile[file] = agg
 	}
-	for _, msg := range thCfg.check(byPkg, byFile, mods) {
+	for _, msg := range thCfg.check(byPkg, byFile, mods, true) {
 		passed = false
 		gha.ErrorAnnotation(rt.Stderr, "", msg)
 		failMsgs = append(failMsgs, msg)
