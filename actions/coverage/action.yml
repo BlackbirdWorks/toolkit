@@ -1,5 +1,5 @@
-name: Go Coverage Report
-description: Merge Go coverage profiles, write Cobertura XML and Markdown summaries, compute diff coverage, and enforce floors.
+name: Go and LCOV Coverage Report
+description: Merge Go or LCOV coverage profiles, write Cobertura XML and Markdown summaries, compute diff coverage, and enforce floors.
 
 inputs:
   version:
@@ -13,8 +13,56 @@ inputs:
     description: Repository root directory.
     required: false
     default: "."
+  format:
+    description: Input format (auto, go, or lcov).
+    required: false
+    default: "auto"
+  title:
+    description: Markdown heading for the summary.
+    required: false
+    default: "## Coverage"
+  header-file:
+    description: Optional Markdown file prepended before the summary heading.
+    required: false
+    default: ""
   exclude-file:
     description: Path to coverage exclusion patterns file.
+    required: false
+    default: ""
+  exclude:
+    description: Comma-separated inline exclusion patterns.
+    required: false
+    default: ""
+  include:
+    description: Comma-separated inline inclusion patterns (LCOV mode).
+    required: false
+    default: ""
+  show-excluded:
+    description: Show excluded groups marked as not in the total (LCOV mode).
+    required: false
+    default: "false"
+  group-depth:
+    description: Group rows by first N path segments (LCOV mode).
+    required: false
+    default: "0"
+  compare:
+    description: Extra comparison column LABEL=FILE (newline-separated, LCOV mode).
+    required: false
+    default: ""
+  files-under:
+    description: List files strictly below this percentage with uncovered ranges (LCOV mode).
+    required: false
+    default: ""
+  config:
+    description: Path to .testcoverage.yml-compatible threshold config file.
+    required: false
+    default: ""
+  package-min:
+    description: Comma-separated PATTERN=PCT per-package minimums.
+    required: false
+    default: ""
+  file-min:
+    description: Comma-separated PATTERN=PCT per-file minimums.
     required: false
     default: ""
   check-codecov:
@@ -22,7 +70,7 @@ inputs:
     required: false
     default: ""
   merged:
-    description: Output path for merged Go coverage profile.
+    description: Output path for merged coverage profile.
     required: false
     default: ""
   cobertura:
@@ -69,6 +117,10 @@ outputs:
     value: ${{ steps.run.outputs.stmt-coverage }}
   new-code-coverage:
     value: ${{ steps.run.outputs.new-code-coverage }}
+  lines-covered:
+    value: ${{ steps.run.outputs.lines-covered }}
+  lines-total:
+    value: ${{ steps.run.outputs.lines-total }}
   passed:
     value: ${{ steps.run.outputs.passed }}
 
@@ -89,7 +141,19 @@ runs:
         TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
         PROFILES: ${{ inputs.profiles }}
         ROOT_DIR: ${{ inputs.root }}
+        FORMAT: ${{ inputs.format }}
+        TITLE: ${{ inputs.title }}
+        HEADER_FILE: ${{ inputs.header-file }}
         EXCLUDE_FILE: ${{ inputs.exclude-file }}
+        EXCLUDE_LIST: ${{ inputs.exclude }}
+        INCLUDE_LIST: ${{ inputs.include }}
+        SHOW_EXCLUDED: ${{ inputs.show-excluded }}
+        GROUP_DEPTH: ${{ inputs.group-depth }}
+        COMPARE_LIST: ${{ inputs.compare }}
+        FILES_UNDER: ${{ inputs.files-under }}
+        CONFIG_FILE: ${{ inputs.config }}
+        PACKAGE_MIN: ${{ inputs.package-min }}
+        FILE_MIN: ${{ inputs.file-min }}
         CHECK_CODECOV: ${{ inputs.check-codecov }}
         MERGED: ${{ inputs.merged }}
         COBERTURA: ${{ inputs.cobertura }}
@@ -103,8 +167,16 @@ runs:
         MIN_NEW_CODE: ${{ inputs.min-new-code }}
       run: |
         set -euo pipefail
-        args=(coverage report --root "$ROOT_DIR" --top "$TOP" --target-line "$TARGET_LINE")
+        args=(coverage report --root "$ROOT_DIR" --format "$FORMAT" --title "$TITLE" --top "$TOP" --target-line "$TARGET_LINE" --group-depth "$GROUP_DEPTH")
+        [[ -n "$HEADER_FILE" ]] && args+=(--header-file "$HEADER_FILE")
         [[ -n "$EXCLUDE_FILE" ]] && args+=(--exclude-file "$EXCLUDE_FILE")
+        [[ -n "$EXCLUDE_LIST" ]] && args+=(--exclude "$EXCLUDE_LIST")
+        [[ -n "$INCLUDE_LIST" ]] && args+=(--include "$INCLUDE_LIST")
+        [[ "$SHOW_EXCLUDED" == "true" ]] && args+=(--show-excluded)
+        [[ -n "$FILES_UNDER" ]] && args+=(--files-under "$FILES_UNDER")
+        [[ -n "$CONFIG_FILE" ]] && args+=(--config "$CONFIG_FILE")
+        [[ -n "$PACKAGE_MIN" ]] && args+=(--package-min "$PACKAGE_MIN")
+        [[ -n "$FILE_MIN" ]] && args+=(--file-min "$FILE_MIN")
         [[ -n "$CHECK_CODECOV" ]] && args+=(--check-codecov "$CHECK_CODECOV")
         [[ -n "$MERGED" ]] && args+=(--merged "$MERGED")
         [[ -n "$COBERTURA" ]] && args+=(--cobertura "$COBERTURA")
@@ -114,6 +186,11 @@ runs:
         [[ -n "$MIN_STMT" ]] && args+=(--min-stmt "$MIN_STMT")
         [[ -n "$DIFF_BASE" ]] && args+=(--diff-base "$DIFF_BASE")
         [[ -n "$MIN_NEW_CODE" ]] && args+=(--min-new-code "$MIN_NEW_CODE")
+        if [[ -n "$COMPARE_LIST" ]]; then
+          while IFS= read -r line; do
+            [[ -n "$line" ]] && args+=(--compare "$line")
+          done <<< "$COMPARE_LIST"
+        fi
         set -f
         read -r -a profs <<< "$PROFILES"
         "$TOOLKIT_BIN" "${args[@]}" "${profs[@]}"

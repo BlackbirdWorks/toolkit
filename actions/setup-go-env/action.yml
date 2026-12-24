@@ -10,6 +10,14 @@ inputs:
     description: Preferred directory (used when writable).
     required: false
     default: "/mnt"
+  sudo:
+    description: Try sudo -n mkdir/chown on sub-directories when prefer-dir is not writable.
+    required: false
+    default: "false"
+  vars:
+    description: Comma-separated environment variables to export (subset of GOTMPDIR,TMPDIR,GOCACHE,GOLANGCI_LINT_CACHE).
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -26,6 +34,11 @@ runs:
       env:
         TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
         PREFER_DIR: ${{ inputs.prefer-dir }}
+        USE_SUDO: ${{ inputs.sudo }}
+        VARS: ${{ inputs.vars }}
       run: |
         set -euo pipefail
-        "$TOOLKIT_BIN" github setup-go-env --prefer-dir "$PREFER_DIR"
+        args=(github setup-go-env --prefer-dir "$PREFER_DIR")
+        [[ "$USE_SUDO" == "true" ]] && args+=(--sudo)
+        [[ -n "$VARS" ]] && args+=(--vars "$VARS")
+        "$TOOLKIT_BIN" "${args[@]}"

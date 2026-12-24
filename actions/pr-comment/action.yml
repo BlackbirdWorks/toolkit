@@ -1,0 +1,70 @@
+name: Sticky PR Comment
+description: Create or update a sticky pull request comment matched by marker prefix.
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  repo:
+    description: Repository in owner/name format (defaults to GITHUB_REPOSITORY).
+    required: false
+    default: ""
+  pr:
+    description: Pull request number.
+    required: true
+  marker:
+    description: Prefix marker used to locate the existing sticky comment.
+    required: true
+  body:
+    description: Inline comment body (used if body-file is empty).
+    required: false
+    default: ""
+  body-file:
+    description: Path to comment body file.
+    required: false
+    default: ""
+  bot-only:
+    description: Only match comments authored by github-actions[bot].
+    required: false
+    default: "false"
+  max-len:
+    description: Maximum body length in bytes (excluding marker).
+    required: false
+    default: "60000"
+  token:
+    description: GitHub API token (defaults to GH_TOKEN / GITHUB_TOKEN).
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        REPO_INPUT: ${{ inputs.repo }}
+        PR_NUM: ${{ inputs.pr }}
+        MARKER: ${{ inputs.marker }}
+        BODY: ${{ inputs.body }}
+        BODY_FILE: ${{ inputs.body-file }}
+        BOT_ONLY: ${{ inputs.bot-only }}
+        MAX_LEN: ${{ inputs.max-len }}
+        TOKEN_INPUT: ${{ inputs.token }}
+      run: |
+        set -euo pipefail
+        args=(github pr-comment --pr "$PR_NUM" --marker "$MARKER" --max-len "$MAX_LEN")
+        [[ -n "$REPO_INPUT" ]] && args+=(--repo "$REPO_INPUT")
+        [[ -n "$BODY_FILE" ]] && args+=(--body-file "$BODY_FILE")
+        [[ -n "$BODY" && -z "$BODY_FILE" ]] && args+=(--body "$BODY")
+        [[ "$BOT_ONLY" == "true" ]] && args+=(--bot-only)
+        [[ -n "$TOKEN_INPUT" ]] && args+=(--token "$TOKEN_INPUT")
+        "$TOOLKIT_BIN" "${args[@]}"

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -408,15 +409,71 @@ func TestSetupGoEnvCmd(t *testing.T) {
 	tests := []struct {
 		name       string
 		preferMiss bool
+		preferRO   bool
+		sudo       bool
+		sudoScript string
 		allMiss    bool
+		vars       []string
 		envIsDir   bool
 		wantErr    bool
 		wantSub    string
+		wantEnvAll []string
+		wantEnvNot []string
+		wantPrefer bool
 	}{
-		{name: "uses writable prefer dir", wantSub: "gocache"},
-		{name: "falls back when prefer dir missing", preferMiss: true, wantSub: "gocache"},
-		{name: "falls back to TempDir when both missing", allMiss: true, wantSub: "gocache"},
-		{name: "returns error when GITHUB_ENV is directory", envIsDir: true, wantErr: true},
+		{
+			name:       "uses writable prefer dir",
+			wantSub:    "gocache",
+			wantEnvAll: []string{"GOTMPDIR=", "TMPDIR=", "GOCACHE=", "GOLANGCI_LINT_CACHE="},
+			wantPrefer: true,
+		},
+		{
+			name:       "subset vars exports only selected variables",
+			vars:       []string{"GOTMPDIR", "TMPDIR", "GOCACHE"},
+			wantSub:    "gocache",
+			wantEnvAll: []string{"GOTMPDIR=", "TMPDIR=", "GOCACHE="},
+			wantEnvNot: []string{"GOLANGCI_LINT_CACHE="},
+			wantPrefer: true,
+		},
+		{
+			name:       "sudo prepares non-writable prefer dir",
+			preferRO:   true,
+			sudo:       true,
+			sudoScript: "#!/usr/bin/env bash\nshift\ncmd=\"$1\"\nshift\nif [[ \"$cmd\" == mkdir ]]; then chmod 0755 \"$PREFER\"; mkdir -p \"$@\"; fi\nexit 0\n",
+			wantSub:    "gocache",
+			wantEnvAll: []string{"GOTMPDIR=", "GOCACHE="},
+			wantPrefer: true,
+		},
+		{
+			name:       "falls back when sudo fails on non-writable prefer dir",
+			preferRO:   true,
+			sudo:       true,
+			sudoScript: "#!/usr/bin/env bash\nexit 1\n",
+			wantSub:    "gocache",
+			wantEnvAll: []string{"GOTMPDIR=", "GOCACHE="},
+		},
+		{
+			name:       "falls back when prefer dir missing",
+			preferMiss: true,
+			wantSub:    "gocache",
+			wantEnvAll: []string{"GOTMPDIR=", "GOLANGCI_LINT_CACHE="},
+		},
+		{
+			name:       "falls back to TempDir when both missing",
+			allMiss:    true,
+			wantSub:    "gocache",
+			wantEnvAll: []string{"GOTMPDIR=", "GOLANGCI_LINT_CACHE="},
+		},
+		{
+			name:    "rejects unknown var name",
+			vars:    []string{"PATH"},
+			wantErr: true,
+		},
+		{
+			name:     "returns error when GITHUB_ENV is directory",
+			envIsDir: true,
+			wantErr:  true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -424,14 +481,25 @@ func TestSetupGoEnvCmd(t *testing.T) {
 			t.Parallel()
 
 			dir := t.TempDir()
-			prefer := dir
-			fallback := dir
-			if tc.preferMiss {
-				prefer = filepath.Join(dir, "missing")
+			prefer := filepath.Join(dir, "prefer")
+			fallback := filepath.Join(dir, "fallback")
+			require.NoError(t, os.MkdirAll(fallback, 0o755))
+			if !tc.preferMiss {
+				require.NoError(t, os.MkdirAll(prefer, 0o755))
+			}
+			if tc.preferRO {
+				require.NoError(t, os.Chmod(prefer, 0o555))
+				t.Cleanup(func() { _ = os.Chmod(prefer, 0o755) })
 			}
 			if tc.allMiss {
 				prefer = filepath.Join(dir, "missing-1")
 				fallback = ""
+			}
+			sudoBin := "sudo"
+			if tc.sudoScript != "" {
+				sudoBin = filepath.Join(dir, "fake-sudo")
+				script := "#!/usr/bin/env bash\nPREFER=" + prefer + "\n" + tc.sudoScript[len("#!/usr/bin/env bash\n"):]
+				require.NoError(t, os.WriteFile(sudoBin, []byte(script), 0o755))
 			}
 			envFile := filepath.Join(dir, "github.env")
 			if tc.envIsDir {
@@ -439,7 +507,13 @@ func TestSetupGoEnvCmd(t *testing.T) {
 			}
 
 			rt, stdout := makeRT(envFile)
-			err := (&ghcmd.SetupGoEnvCmd{PreferDir: prefer, FallbackDir: fallback}).Run(rt)
+			err := (&ghcmd.SetupGoEnvCmd{
+				PreferDir:   prefer,
+				FallbackDir: fallback,
+				Sudo:        tc.sudo,
+				Vars:        tc.vars,
+				SudoBin:     sudoBin,
+			}).Run(rt)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
@@ -448,8 +522,22 @@ func TestSetupGoEnvCmd(t *testing.T) {
 			assert.Contains(t, stdout.String(), tc.wantSub)
 			data, readErr := os.ReadFile(envFile)
 			require.NoError(t, readErr)
-			assert.Contains(t, string(data), "GOTMPDIR=")
-			assert.Contains(t, string(data), "GOLANGCI_LINT_CACHE=")
+			envText := string(data)
+			for _, want := range tc.wantEnvAll {
+				assert.Contains(t, envText, want)
+			}
+			for _, notWant := range tc.wantEnvNot {
+				assert.NotContains(t, envText, notWant)
+			}
+			if tc.wantPrefer && !tc.preferRO {
+				assert.Contains(t, envText, prefer)
+			}
+			if tc.preferRO && tc.sudoScript != "" && !strings.Contains(tc.sudoScript, "exit 1") && os.Geteuid() != 0 {
+				assert.Contains(t, envText, prefer)
+			}
+			if tc.preferRO && strings.Contains(tc.sudoScript, "exit 1") && os.Geteuid() != 0 {
+				assert.Contains(t, envText, fallback)
+			}
 		})
 	}
 }

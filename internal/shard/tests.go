@@ -74,13 +74,11 @@ func (c *TestsCmd) Run(rt *runtime.Runtime) error {
 			selected = append(selected, name)
 		}
 	}
-	pattern := ""
+	pattern := "^$"
 	if len(selected) > 0 {
 		pattern = "^(" + strings.Join(selected, "|") + ")$"
 	}
-	if pattern != "" {
-		_, _ = fmt.Fprintln(rt.Stdout, pattern)
-	}
+	_, _ = fmt.Fprintln(rt.Stdout, pattern)
 	return gha.WriteOutputs(rt.OutputPath(), map[string]string{
 		"pattern": pattern,
 		"count":   fmt.Sprintf("%d", len(selected)),

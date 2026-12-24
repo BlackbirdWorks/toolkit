@@ -25,9 +25,12 @@ var (
 
 // Cmd groups check subcommands.
 type Cmd struct {
-	GoSum       GoSumCmd       `cmd:"" help:"Verify every line of every go.sum has the expected hash shape." name:"gosum"`
-	Changes     ChangesCmd     `cmd:"" help:"Check changed git files against regex filters and write boolean outputs."`
-	Dockerfiles DockerfilesCmd `cmd:"" help:"Verify Dockerfiles declare the required USER and ENTRYPOINT."`
+	GoSum          GoSumCmd          `cmd:"" help:"Verify every line of every go.sum has the expected hash shape." name:"gosum"`
+	Changes        ChangesCmd        `cmd:"" help:"Check changed git files against regex filters and write boolean outputs."`
+	Dockerfiles    DockerfilesCmd    `cmd:"" help:"Verify Dockerfiles declare the required USER and ENTRYPOINT."`
+	ActionPins     ActionPinsCmd     `cmd:"" help:"Require full commit SHA pins on GitHub Actions references." name:"action-pins"`
+	SarifNormalize SarifNormalizeCmd `cmd:"" help:"Normalize govulncheck binary-mode SARIF output for code scanning." name:"sarif-normalize"`
+	SBOM           SBOMCmd           `cmd:"" help:"Verify SPDX JSON documents contain required exact package names." name:"sbom"`
 }
 
 // GoSumCmd validates go.sum files under Dir.

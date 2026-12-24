@@ -306,7 +306,7 @@ func TestRunCmd(t *testing.T) {
 				return fuzz.RunCmd{
 					Lang:        "rust",
 					Target:      "alpha",
-					Seconds:     2,
+					Seconds:     "2",
 					MaxLen:      128,
 					ItemTimeout: 5,
 					FuzzDir:     "fuzz",
@@ -327,7 +327,7 @@ func TestRunCmd(t *testing.T) {
 				fakeCF := writeFakeScript(t, dir, "cargo-fuzz", "echo ran\n")
 				return fuzz.RunCmd{
 					Lang:        "rust",
-					Seconds:     1,
+					Seconds:     "1",
 					MaxLen:      64,
 					ItemTimeout: 2,
 					CargoFuzz:   fakeCF,
@@ -338,13 +338,97 @@ func TestRunCmd(t *testing.T) {
 			wantStdoutAll: []string{"-> fuzzing one for 1s"},
 		},
 		{
+			name: "rust config precedence dict keep-dir and minimise",
+			setup: func(t *testing.T, dir string) fuzz.RunCmd {
+				t.Helper()
+				writeFile(t, dir, "Cargo.toml", "[workspace]\n")
+				writeFile(t, dir, "fuzz/fuzz_targets/flag_file.rs", "")
+				writeFile(t, dir, "fuzz/corpus/flag_file/seed", "seed")
+				writeFile(t, dir, "fuzz/dict/flag_file.dict", "\"k\"\n")
+				cfgPath := writeFile(t, dir, "fuzz/targets.yaml", "defaults:\n  max_len: 65536\n  seconds: 300\ntargets:\n  flag_file:\n    seconds: 600\n    max_len: 4096\n")
+				keepDir := filepath.Join(dir, "kept")
+				writeFile(t, keepDir, "flag_file/big", "0123456789abcdef")
+				writeFile(t, keepDir, "flag_file/small", "ab")
+				fakeCF := writeFakeScript(t, dir, "cargo-fuzz", `
+echo "ENV_TC=$RUSTUP_TOOLCHAIN ARGS: $*"
+if [[ "$*" == *-merge=1* ]]; then
+  merged="$7"
+  src="$8"
+  cp "$src"/* "$merged"/
+fi
+exit 0
+`)
+				return fuzz.RunCmd{
+					Lang:         "rust",
+					Target:       "flag_file",
+					Config:       cfgPath,
+					Seconds:      "",
+					KeepDir:      keepDir,
+					Minimise:     true,
+					MaxKeptBytes: "4B",
+					CargoFuzz:    fakeCF,
+					Triple:       "x86_64-unknown-linux-gnu",
+					Dir:          dir,
+				}
+			},
+			wantStdoutAll: []string{
+				"-> fuzzing flag_file for 600s (max_len 4096)",
+				"-dict=",
+				"flag_file.dict",
+				"-> kept 1 inputs of flag_file, 2 bytes",
+			},
+		},
+		{
+			name: "rust minimise still runs on fuzz failure and returns failure",
+			setup: func(t *testing.T, dir string) fuzz.RunCmd {
+				t.Helper()
+				writeFile(t, dir, "Cargo.toml", "[workspace]\n")
+				writeFile(t, dir, "fuzz/fuzz_targets/a.rs", "")
+				keepDir := filepath.Join(dir, "kept")
+				writeFile(t, keepDir, "a/one", "123")
+				fakeCF := writeFakeScript(t, dir, "cargo-fuzz", `
+if [[ "$*" == *-merge=1* ]]; then
+  cp "$8"/* "$7"/
+  exit 0
+fi
+exit 42
+`)
+				return fuzz.RunCmd{
+					Lang:         "rust",
+					Target:       "a",
+					Seconds:      "10s",
+					MinSeconds:   "10s",
+					MaxSeconds:   "30m",
+					KeepDir:      keepDir,
+					Minimise:     true,
+					MaxKeptBytes: "1KiB",
+					CargoFuzz:    fakeCF,
+					Triple:       "x86_64-unknown-linux-gnu",
+					Dir:          dir,
+				}
+			},
+			wantErr:       true,
+			wantExitCode:  runtime.ExitFailure,
+			wantStdoutAll: []string{"-> kept 1 inputs of a, 3 bytes"},
+		},
+		{
+			name: "rust out-of-bounds duration returns ExitUsage",
+			setup: func(t *testing.T, dir string) fuzz.RunCmd {
+				t.Helper()
+				writeFile(t, dir, "Cargo.toml", "[workspace]\n")
+				return fuzz.RunCmd{Lang: "rust", Seconds: "5s", MinSeconds: "10s", MaxSeconds: "30m", Dir: dir}
+			},
+			wantErr:      true,
+			wantExitCode: runtime.ExitUsage,
+		},
+		{
 			name: "rust rustc missing host line returns error",
 			setup: func(t *testing.T, dir string) fuzz.RunCmd {
 				t.Helper()
 				writeFile(t, dir, "Cargo.toml", "[workspace]\n")
 				writeFile(t, dir, "fuzz/fuzz_targets/one.rs", "")
 				fakeRustc := writeFakeScript(t, dir, "rustc", "echo 'no host'\n")
-				return fuzz.RunCmd{Lang: "rust", Seconds: 1, Rustc: fakeRustc, Dir: dir}
+				return fuzz.RunCmd{Lang: "rust", Seconds: "1", Rustc: fakeRustc, Dir: dir}
 			},
 			wantErr:      true,
 			wantExitCode: runtime.ExitFailure,
@@ -356,7 +440,7 @@ func TestRunCmd(t *testing.T) {
 				writeFile(t, dir, "Cargo.toml", "[workspace]\n")
 				writeFile(t, dir, "fuzz/fuzz_targets/one.rs", "")
 				fakeRustc := writeFakeScript(t, dir, "rustc", "exit 1\n")
-				return fuzz.RunCmd{Lang: "rust", Seconds: 1, Rustc: fakeRustc, Dir: dir}
+				return fuzz.RunCmd{Lang: "rust", Seconds: "1", Rustc: fakeRustc, Dir: dir}
 			},
 			wantErr:      true,
 			wantExitCode: runtime.ExitFailure,
@@ -370,7 +454,7 @@ func TestRunCmd(t *testing.T) {
 				return fuzz.RunCmd{
 					Lang:    "rust",
 					Target:  "missing",
-					Seconds: 1,
+					Seconds: "1",
 					Triple:  "x86_64-unknown-linux-gnu",
 					Dir:     dir,
 				}
@@ -381,7 +465,7 @@ func TestRunCmd(t *testing.T) {
 		{
 			name: "rust zero seconds returns ExitUsage",
 			setup: func(_ *testing.T, dir string) fuzz.RunCmd {
-				return fuzz.RunCmd{Lang: "rust", Seconds: 0, Dir: dir}
+				return fuzz.RunCmd{Lang: "rust", Seconds: "0", Dir: dir}
 			},
 			wantErr:      true,
 			wantExitCode: runtime.ExitUsage,
@@ -391,7 +475,7 @@ func TestRunCmd(t *testing.T) {
 			setup: func(t *testing.T, dir string) fuzz.RunCmd {
 				t.Helper()
 				writeFile(t, dir, "Cargo.toml", "[workspace]\n")
-				return fuzz.RunCmd{Lang: "rust", Seconds: 1, Dir: dir}
+				return fuzz.RunCmd{Lang: "rust", Seconds: "1", Dir: dir}
 			},
 			wantErr:      true,
 			wantExitCode: runtime.ExitFailure,
@@ -460,12 +544,66 @@ func TestRunCmd(t *testing.T) {
 			if tc.wantErr {
 				require.Error(t, err)
 				assert.Equal(t, tc.wantExitCode, runtime.ExitCodeOf(err))
-				return
+			} else {
+				require.NoError(t, err)
 			}
-			require.NoError(t, err)
 			for _, want := range tc.wantStdoutAll {
 				assert.Contains(t, stdout.String(), want)
 			}
 		})
 	}
+}
+
+func TestCorpusMergeAndToolchainEnv(t *testing.T) {
+	t.Parallel()
+
+	t.Run("replaces only targets present in --from", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		from := filepath.Join(dir, "from")
+		into := filepath.Join(dir, "into")
+		writeFile(t, into, "keep_me/old", "stay")
+		writeFile(t, into, "replace_me/old", "gone")
+		writeFile(t, from, "replace_me/new", "fresh")
+
+		rt, stdout := makeRT("")
+		err := (&fuzz.CorpusMergeCmd{From: from, Into: into}).Run(rt)
+		require.NoError(t, err)
+		assert.Contains(t, stdout.String(), "updated corpus: replace_me")
+
+		_, err = os.Stat(filepath.Join(into, "keep_me/old"))
+		assert.NoError(t, err)
+		_, err = os.Stat(filepath.Join(into, "replace_me/old"))
+		assert.ErrorIs(t, err, os.ErrNotExist)
+		got, err := os.ReadFile(filepath.Join(into, "replace_me/new"))
+		require.NoError(t, err)
+		assert.Equal(t, "fresh", string(got))
+	})
+
+	t.Run("respects RUSTUP_TOOLCHAIN from LookupEnv", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		writeFile(t, dir, "Cargo.toml", "[workspace]\n")
+		writeFile(t, dir, "fuzz/fuzz_targets/t.rs", "")
+		fakeCF := writeFakeScript(t, dir, "cargo-fuzz", "echo \"TC=$RUSTUP_TOOLCHAIN\"\n")
+		rt, stdout := makeRT("")
+		rt.LookupEnv = func(k string) (string, bool) {
+			if k == "RUSTUP_TOOLCHAIN" {
+				return "nightly-2026-01-01", true
+			}
+			return "", false
+		}
+		err := (&fuzz.RunCmd{
+			Lang:      "rust",
+			Target:    "t",
+			Seconds:   "1",
+			CargoFuzz: fakeCF,
+			Triple:    "x86_64-unknown-linux-gnu",
+			Dir:       dir,
+		}).Run(rt)
+		require.NoError(t, err)
+		assert.Contains(t, stdout.String(), "TC=nightly-2026-01-01")
+	})
 }

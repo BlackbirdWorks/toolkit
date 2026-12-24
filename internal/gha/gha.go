@@ -39,6 +39,26 @@ func SummaryPath(lookup LookupFunc) string {
 	return Lookup(lookup, "GITHUB_STEP_SUMMARY")
 }
 
+// PathFile returns the GITHUB_PATH path from lookup, or "".
+func PathFile(lookup LookupFunc) string {
+	return Lookup(lookup, "GITHUB_PATH")
+}
+
+// WritePath appends dir to the GitHub Actions GITHUB_PATH file.
+// If path is empty or dir is empty, it is a no-op.
+func WritePath(path, dir string) error {
+	if path == "" || dir == "" {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("open path file %s: %w", path, err)
+	}
+	defer f.Close()
+	_, err = fmt.Fprintf(f, "%s\n", dir)
+	return err
+}
+
 // WriteOutput appends a single key=value pair to the GitHub Actions output file
 // at path. If path is empty, it is a no-op. Multiline values use a random
 // heredoc delimiter so content cannot terminate the block early.

@@ -23,8 +23,9 @@ import (
 
 // Cmd groups fuzz discovery and execution subcommands.
 type Cmd struct {
-	List ListCmd `cmd:"" help:"Discover Go or Rust fuzz targets and emit text or GitHub Actions matrix JSON."`
-	Run  RunCmd  `cmd:"" help:"Run Go or Rust fuzz targets for a bounded duration." name:"run"`
+	List   ListCmd   `cmd:"" help:"Discover Go or Rust fuzz targets and emit text or GitHub Actions matrix JSON."`
+	Run    RunCmd    `cmd:"" help:"Run Go or Rust fuzz targets for a bounded duration." name:"run"`
+	Corpus CorpusCmd `cmd:"" help:"Manage persisted Rust fuzz corpora."`
 }
 
 // ListCmd discovers Go or Rust fuzz targets.
@@ -38,20 +39,26 @@ type ListCmd struct {
 
 // RunCmd executes Go or Rust fuzz targets.
 type RunCmd struct {
-	Lang        string `default:"auto" enum:"auto,go,rust" help:"Project language: auto, go, or rust." name:"lang"`
-	Module      string `default:"." help:"Go module directory (for Go)." name:"module"`
-	TargetDir   string `help:"Go package directory relative to module (e.g. ./internal/cache)." name:"target-dir"`
-	FuzzTime    string `default:"10s" env:"FUZZTIME" help:"Go fuzz duration (e.g. 10s)." name:"fuzztime"`
-	GoCmd       string `default:"go" env:"GOCMD" help:"Go executable to invoke (for Go)." name:"go-cmd"`
-	Target      string `help:"Rust fuzz target name (empty = run all targets)." name:"target"`
-	Seconds     int    `default:"10" help:"Rust fuzz duration in seconds." name:"seconds"`
-	MaxLen      int    `default:"4096" env:"FUZZ_MAX_LEN" help:"Rust libFuzzer max_len." name:"max-len"`
-	ItemTimeout int    `default:"10" env:"FUZZ_ITEM_TIMEOUT" help:"Rust libFuzzer timeout per input (seconds)." name:"item-timeout"`
-	FuzzDir     string `default:"fuzz" help:"Rust cargo-fuzz directory." name:"fuzz-dir"`
-	CargoFuzz   string `default:"cargo-fuzz" env:"CARGO_FUZZ" help:"Path to cargo-fuzz binary." name:"cargo-fuzz"`
-	Rustc       string `default:"rustc" env:"RUSTC" help:"Path to rustc binary." name:"rustc"`
-	Triple      string `env:"FUZZ_TARGET_TRIPLE" help:"Rust target triple (default: rustc host)." name:"triple"`
-	Dir         string `default:"." help:"Repository root directory." name:"dir"`
+	Lang         string `default:"auto" enum:"auto,go,rust" help:"Project language: auto, go, or rust." name:"lang"`
+	Module       string `default:"." help:"Go module directory (for Go)." name:"module"`
+	TargetDir    string `help:"Go package directory relative to module (e.g. ./internal/cache)." name:"target-dir"`
+	FuzzTime     string `default:"10s" env:"FUZZTIME" help:"Go fuzz duration (e.g. 10s)." name:"fuzztime"`
+	GoCmd        string `default:"go" env:"GOCMD" help:"Go executable to invoke (for Go)." name:"go-cmd"`
+	Target       string `help:"Rust fuzz target name (empty = run all targets)." name:"target"`
+	Config       string `help:"Optional YAML config with defaults and per-target max_len/seconds." name:"config"`
+	Seconds      string `help:"Rust fuzz duration (e.g. 30s, 5m, or integer seconds; empty uses config/default)." name:"seconds"`
+	MinSeconds   string `help:"Optional minimum duration bound (e.g. 10s)." name:"min-seconds"`
+	MaxSeconds   string `help:"Optional maximum duration bound (e.g. 30m)." name:"max-seconds"`
+	MaxLen       int    `env:"FUZZ_MAX_LEN" help:"Rust libFuzzer max_len (0 uses config/default 4096)." name:"max-len"`
+	ItemTimeout  int    `default:"10" env:"FUZZ_ITEM_TIMEOUT" help:"Rust libFuzzer timeout per input (seconds)." name:"item-timeout"`
+	KeepDir      string `help:"Persistent directory holding <keep-dir>/<target> corpora." name:"keep-dir"`
+	Minimise     bool   `env:"MINIMISE" help:"Merge (-merge=1) and size-bound kept corpus after fuzzing." name:"minimise"`
+	MaxKeptBytes string `default:"8MiB" help:"Maximum total bytes kept per target when --minimise is set." name:"max-kept-bytes"`
+	FuzzDir      string `default:"fuzz" help:"Rust cargo-fuzz directory." name:"fuzz-dir"`
+	CargoFuzz    string `default:"cargo-fuzz" env:"CARGO_FUZZ" help:"Path to cargo-fuzz binary." name:"cargo-fuzz"`
+	Rustc        string `default:"rustc" env:"RUSTC" help:"Path to rustc binary." name:"rustc"`
+	Triple       string `env:"FUZZ_TARGET_TRIPLE" help:"Rust target triple (default: rustc host)." name:"triple"`
+	Dir          string `default:"." help:"Repository root directory." name:"dir"`
 }
 
 // GoFuzzDir identifies one Go module and package dir containing Fuzz* functions.
@@ -202,10 +209,72 @@ func runGoFuzzDir(rt *runtime.Runtime, goCmd, modDir, modLabel, pkgDir, fuzzTime
 	return nil
 }
 
-func (c *RunCmd) runRust(rt *runtime.Runtime, fuzzDir string) error {
-	if c.Seconds < 1 {
-		return &runtime.ExitError{Code: runtime.ExitUsage, Err: errors.New("--seconds must be >= 1")}
+func rustToolchainEnv(lookup gha.LookupFunc) []string {
+	env := os.Environ()
+	if val := gha.Lookup(lookup, "RUSTUP_TOOLCHAIN"); val != "" {
+		return replaceOrAppendEnv(env, "RUSTUP_TOOLCHAIN", val)
 	}
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "RUSTUP_TOOLCHAIN=") && len(kv) > len("RUSTUP_TOOLCHAIN=") {
+			return env
+		}
+	}
+	return replaceOrAppendEnv(env, "RUSTUP_TOOLCHAIN", "nightly")
+}
+
+func replaceOrAppendEnv(env []string, key, val string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, prefix+val)
+}
+
+func (c *RunCmd) runRust(rt *runtime.Runtime, fuzzDir string) error {
+	hasBounds := c.MinSeconds != "" || c.MaxSeconds != ""
+	cliSeconds := 0
+	if strings.TrimSpace(c.Seconds) != "" {
+		var err error
+		cliSeconds, err = parseDurationSeconds(c.Seconds, hasBounds)
+		if err != nil {
+			return &runtime.ExitError{Code: runtime.ExitUsage, Err: err}
+		}
+		if cliSeconds < 1 {
+			return &runtime.ExitError{Code: runtime.ExitUsage, Err: errors.New("--seconds must be >= 1")}
+		}
+		if c.MinSeconds != "" {
+			minSec, mErr := parseDurationSeconds(c.MinSeconds, false)
+			if mErr != nil {
+				return &runtime.ExitError{Code: runtime.ExitUsage, Err: mErr}
+			}
+			if cliSeconds < minSec {
+				return &runtime.ExitError{Code: runtime.ExitUsage, Err: fmt.Errorf("--seconds %ds is below --min-seconds %ds", cliSeconds, minSec)}
+			}
+		}
+		if c.MaxSeconds != "" {
+			maxSec, mErr := parseDurationSeconds(c.MaxSeconds, false)
+			if mErr != nil {
+				return &runtime.ExitError{Code: runtime.ExitUsage, Err: mErr}
+			}
+			if cliSeconds > maxSec {
+				return &runtime.ExitError{Code: runtime.ExitUsage, Err: fmt.Errorf("--seconds %ds exceeds --max-seconds %ds", cliSeconds, maxSec)}
+			}
+		}
+	}
+
+	cfg, err := loadFuzzConfig(c.Config)
+	if err != nil {
+		return err
+	}
+	maxKeptBytes, err := parseByteSize(c.MaxKeptBytes)
+	if err != nil {
+		return &runtime.ExitError{Code: runtime.ExitUsage, Err: err}
+	}
+
 	targets, err := DiscoverRustFuzz(c.Dir, fuzzDir)
 	if err != nil {
 		return err
@@ -227,6 +296,7 @@ func (c *RunCmd) runRust(rt *runtime.Runtime, fuzzDir string) error {
 		return errors.New("no Rust fuzz targets found")
 	}
 
+	tcEnv := rustToolchainEnv(rt.LookupEnv)
 	triple := c.Triple
 	if triple == "" {
 		rustcBin := c.Rustc
@@ -234,7 +304,7 @@ func (c *RunCmd) runRust(rt *runtime.Runtime, fuzzDir string) error {
 			rustcBin = "rustc"
 		}
 		rustcCmd := exec.CommandContext(rt.Ctx, rustcBin, "-vV")
-		rustcCmd.Env = append(os.Environ(), "RUSTUP_TOOLCHAIN=nightly")
+		rustcCmd.Env = tcEnv
 		out, err := rustcCmd.Output()
 		if err != nil {
 			return fmt.Errorf("detect rust host triple: %w", err)
@@ -252,43 +322,124 @@ func (c *RunCmd) runRust(rt *runtime.Runtime, fuzzDir string) error {
 	}
 
 	for _, name := range targets {
-		if err := c.runRustTarget(rt, fuzzDir, name, triple); err != nil {
+		if err := c.runRustTarget(rt, fuzzDir, name, triple, cliSeconds, cfg, maxKeptBytes, tcEnv); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *RunCmd) runRustTarget(rt *runtime.Runtime, fuzzDir, name, triple string) error {
-	tmpCorpus, err := os.MkdirTemp("", "toolkit-fuzz-*")
-	if err != nil {
-		return err
+func (c *RunCmd) runRustTarget(
+	rt *runtime.Runtime,
+	fuzzDir, name, triple string,
+	cliSeconds int,
+	cfg fuzzConfig,
+	maxKeptBytes int64,
+	tcEnv []string,
+) error {
+	seconds := 10
+	maxLen := 4096
+	if cfg.Defaults.Seconds > 0 {
+		seconds = cfg.Defaults.Seconds
 	}
-	defer os.RemoveAll(tmpCorpus)
+	if cfg.Defaults.MaxLen > 0 {
+		maxLen = cfg.Defaults.MaxLen
+	}
+	if entry, ok := cfg.Targets[name]; ok {
+		if entry.Seconds > 0 {
+			seconds = entry.Seconds
+		}
+		if entry.MaxLen > 0 {
+			maxLen = entry.MaxLen
+		}
+	}
+	if cliSeconds > 0 {
+		seconds = cliSeconds
+	}
+	if c.MaxLen > 0 {
+		maxLen = c.MaxLen
+	}
+	itemTimeout := c.ItemTimeout
+	if itemTimeout <= 0 {
+		itemTimeout = 10
+	}
 
-	args := []string{"run", "--fuzz-dir", fuzzDir, "--target", triple, name, tmpCorpus}
+	var corpusDir string
+	if c.KeepDir != "" {
+		corpusDir = filepath.Join(c.KeepDir, name)
+		if err := os.MkdirAll(corpusDir, 0o755); err != nil {
+			return fmt.Errorf("create keep dir %s: %w", corpusDir, err)
+		}
+	} else {
+		tmpCorpus, err := os.MkdirTemp("", "toolkit-fuzz-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(tmpCorpus)
+		corpusDir = tmpCorpus
+	}
+
+	args := []string{"run", "--fuzz-dir", fuzzDir, "--target", triple, name, corpusDir}
 	seedDir := filepath.Join(c.Dir, fuzzDir, "corpus", name)
 	if info, err := os.Stat(seedDir); err == nil && info.IsDir() {
 		args = append(args, seedDir)
 	}
 	args = append(args,
 		"--",
-		fmt.Sprintf("-max_total_time=%d", c.Seconds),
-		fmt.Sprintf("-max_len=%d", c.MaxLen),
-		fmt.Sprintf("-timeout=%d", c.ItemTimeout),
+		fmt.Sprintf("-max_total_time=%d", seconds),
+		fmt.Sprintf("-max_len=%d", maxLen),
+		fmt.Sprintf("-timeout=%d", itemTimeout),
 	)
+	dictPath := filepath.Join(c.Dir, fuzzDir, "dict", name+".dict")
+	if info, err := os.Stat(dictPath); err == nil && !info.IsDir() {
+		if absDict, aErr := filepath.Abs(dictPath); aErr == nil {
+			dictPath = absDict
+		}
+		args = append(args, "-dict="+dictPath)
+	}
 
 	cargoFuzz := c.CargoFuzz
 	if cargoFuzz == "" {
 		cargoFuzz = "cargo-fuzz"
 	}
-	_, _ = fmt.Fprintf(rt.Stdout, "-> fuzzing %s for %ds\n", name, c.Seconds)
+	_, _ = fmt.Fprintf(rt.Stdout, "-> fuzzing %s for %ds (max_len %d)\n", name, seconds, maxLen)
 	cmd := exec.CommandContext(rt.Ctx, cargoFuzz, args...)
 	cmd.Dir = c.Dir
-	cmd.Env = append(os.Environ(), "RUSTUP_TOOLCHAIN=nightly")
+	cmd.Env = tcEnv
 	cmd.Stdout = rt.Stdout
 	cmd.Stderr = rt.Stderr
-	return cmd.Run()
+	runErr := cmd.Run()
+
+	if c.Minimise && c.KeepDir != "" {
+		mergedDir, mErr := os.MkdirTemp("", "toolkit-fuzz-merge-*")
+		if mErr == nil {
+			mergeArgs := []string{
+				"run", "--fuzz-dir", fuzzDir, "--target", triple, name, mergedDir, corpusDir,
+				"--", "-merge=1", fmt.Sprintf("-max_len=%d", maxLen), fmt.Sprintf("-timeout=%d", itemTimeout),
+			}
+			mCmd := exec.CommandContext(rt.Ctx, cargoFuzz, mergeArgs...)
+			mCmd.Dir = c.Dir
+			mCmd.Env = tcEnv
+			mCmd.Stdout = rt.Stdout
+			mCmd.Stderr = rt.Stderr
+			if err := mCmd.Run(); err == nil {
+				if rmErr := os.RemoveAll(corpusDir); rmErr == nil {
+					if mvErr := moveOrCopyDir(mergedDir, corpusDir); mvErr == nil {
+						kept, total, pErr := pruneCorpusDir(corpusDir, maxKeptBytes)
+						if pErr == nil {
+							_, _ = fmt.Fprintf(rt.Stdout, "-> kept %d inputs of %s, %d bytes\n", kept, name, total)
+						}
+					}
+				}
+			} else if runErr == nil {
+				runErr = err
+			}
+			_ = os.RemoveAll(mergedDir)
+		} else if runErr == nil {
+			runErr = mErr
+		}
+	}
+	return runErr
 }
 
 func detectLang(dir, requested, fuzzDir string) (string, error) {

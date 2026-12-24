@@ -54,6 +54,26 @@ inputs:
     description: Optional Go module path shown in the step summary.
     required: false
     default: ""
+  scheme:
+    description: Version scheme ("semver" or "fixed-major").
+    required: false
+    default: "semver"
+  fixed-major:
+    description: Fixed major number used when scheme is "fixed-major".
+    required: false
+    default: "1"
+  min-tag:
+    description: Minimum valid stable tag (floor), e.g. v1.1.0.
+    required: false
+    default: ""
+  reserve-range:
+    description: Comma-separated reserved version ranges (e.g. v1.0.x,v1.0.0-v1.0.18).
+    required: false
+    default: ""
+  bump-map:
+    description: Comma-separated bump overrides as name=segment (e.g. major=minor,minor=patch).
+    required: false
+    default: ""
 
 outputs:
   tag:
@@ -98,9 +118,14 @@ runs:
         CHECK_PRERELEASE_FLOOR: ${{ inputs.check-prerelease-floor }}
         REQUIRE_ON_MAIN: ${{ inputs.require-on-main }}
         MODULE_PATH: ${{ inputs.module-path }}
+        SCHEME: ${{ inputs.scheme }}
+        FIXED_MAJOR: ${{ inputs.fixed-major }}
+        MIN_TAG: ${{ inputs.min-tag }}
+        RESERVE_RANGE: ${{ inputs.reserve-range }}
+        BUMP_MAP: ${{ inputs.bump-map }}
       run: |
         set -euo pipefail
-        args=(release plan --allowed-bumps "$ALLOWED_BUMPS" --initial-version "$INITIAL_VERSION")
+        args=(release plan --allowed-bumps "$ALLOWED_BUMPS" --initial-version "$INITIAL_VERSION" --scheme "$SCHEME" --fixed-major "$FIXED_MAJOR")
         [[ "$ALLOW_MAJOR_V2" == "true" ]] && args+=(--allow-major-v2)
         [[ "$ALLOW_PRERELEASE" == "true" ]] && args+=(--allow-prerelease)
         [[ "$ALLOW_PUSH" == "true" ]] && args+=(--allow-push)
@@ -108,4 +133,7 @@ runs:
         [[ "$CHECK_PRERELEASE_FLOOR" == "true" ]] && args+=(--check-prerelease-floor)
         [[ "$REQUIRE_ON_MAIN" == "true" ]] && args+=(--require-on-main)
         [[ -n "$MODULE_PATH" ]] && args+=(--module-path "$MODULE_PATH")
+        [[ -n "$MIN_TAG" ]] && args+=(--min-tag "$MIN_TAG")
+        [[ -n "$RESERVE_RANGE" ]] && args+=(--reserve-range "$RESERVE_RANGE")
+        [[ -n "$BUMP_MAP" ]] && args+=(--bump-map "$BUMP_MAP")
         "$TOOLKIT_BIN" "${args[@]}"

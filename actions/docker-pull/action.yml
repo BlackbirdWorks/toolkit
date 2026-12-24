@@ -1,0 +1,64 @@
+name: Docker Pull
+description: Pull container images concurrently with retries.
+
+inputs:
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  images:
+    description: Space-separated container images to pull.
+    required: false
+    default: ""
+  extract-from:
+    description: Extract an image name from file:regex (capture group 1).
+    required: false
+    default: ""
+  attempts:
+    description: Pull attempts per image.
+    required: false
+    default: "3"
+  pause:
+    description: Linear retry pause base.
+    required: false
+    default: "5s"
+  concurrency:
+    description: Maximum concurrent pulls.
+    required: false
+    default: "4"
+  fail-on-error:
+    description: Fail instead of warning when an image cannot be pulled.
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        IMAGES: ${{ inputs.images }}
+        EXTRACT_FROM: ${{ inputs.extract-from }}
+        ATTEMPTS: ${{ inputs.attempts }}
+        PAUSE: ${{ inputs.pause }}
+        CONCURRENCY: ${{ inputs.concurrency }}
+        FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+      run: |
+        set -euo pipefail
+        args=(docker pull --attempts "$ATTEMPTS" --pause "$PAUSE" --concurrency "$CONCURRENCY")
+        [[ -n "$EXTRACT_FROM" ]] && args+=(--extract-from "$EXTRACT_FROM")
+        [[ "$FAIL_ON_ERROR" == "true" ]] && args+=(--fail-on-error)
+        if [[ -n "$IMAGES" ]]; then
+          set -f
+          read -r -a img_arr <<< "$IMAGES"
+          args+=("${img_arr[@]}")
+        fi
+        "$TOOLKIT_BIN" "${args[@]}"

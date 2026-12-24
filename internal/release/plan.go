@@ -33,6 +33,81 @@ type PlanCmd struct {
 	MainRef              string   `default:"refs/remotes/origin/main" help:"Remote main ref checked by --require-on-main." name:"main-ref"`
 	ModulePath           string   `help:"Optional Go module path shown in the step summary." name:"module-path"`
 	Dir                  string   `default:"." help:"Git repository directory." name:"dir"`
+	Scheme               string   `default:"semver" enum:"semver,fixed-major" help:"Version scheme (semver or fixed-major)." name:"scheme"`
+	FixedMajor           int      `default:"1" help:"Fixed major number used when --scheme=fixed-major." name:"fixed-major"`
+	MinTag               string   `help:"Minimum valid stable tag (floor), e.g. v1.1.0." name:"min-tag"`
+	ReserveRanges        []string `help:"Reserved version ranges to ignore/refuse (e.g. v1.0.x or v1.0.0-v1.0.18)." name:"reserve-range"`
+	BumpMap              []string `help:"Bump segment overrides as name=segment (e.g. major=minor, minor=patch)." name:"bump-map"`
+}
+
+type schemePolicy struct {
+	scheme     string
+	fixedMajor int
+	hasMin     bool
+	minSV      Semver
+	reserved   []ReserveRange
+	bumpMap    map[string]string
+}
+
+func (c *PlanCmd) buildPolicy() (schemePolicy, error) {
+	scheme := c.Scheme
+	if scheme == "" {
+		scheme = "semver"
+	}
+	if scheme != "semver" && scheme != "fixed-major" {
+		return schemePolicy{}, fmt.Errorf("unknown --scheme %q (allowed: semver, fixed-major)", scheme)
+	}
+	p := schemePolicy{
+		scheme:     scheme,
+		fixedMajor: c.FixedMajor,
+		bumpMap:    make(map[string]string),
+	}
+	if scheme == "fixed-major" {
+		p.bumpMap["major"] = "minor"
+		p.bumpMap["minor"] = "patch"
+		p.bumpMap["patch"] = "patch"
+	}
+	for _, entry := range c.BumpMap {
+		k, v, ok := strings.Cut(entry, "=")
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if !ok || (k != "patch" && k != "minor" && k != "major") || (v != "patch" && v != "minor" && v != "major") {
+			return schemePolicy{}, fmt.Errorf("invalid --bump-map %q (want patch|minor|major=patch|minor|major)", entry)
+		}
+		p.bumpMap[k] = v
+	}
+	if c.MinTag != "" {
+		minSV, ok := ParseStable(c.MinTag)
+		if !ok {
+			return schemePolicy{}, fmt.Errorf("invalid --min-tag %q (want vMAJOR.MINOR.PATCH)", c.MinTag)
+		}
+		p.hasMin = true
+		p.minSV = minSV
+	}
+	for _, spec := range c.ReserveRanges {
+		rr, err := ParseReserveRange(spec)
+		if err != nil {
+			return schemePolicy{}, err
+		}
+		p.reserved = append(p.reserved, rr)
+	}
+	return p, nil
+}
+
+func (p schemePolicy) check(sv Semver) error {
+	base := Semver{Major: sv.Major, Minor: sv.Minor, Patch: sv.Patch}
+	if p.scheme == "fixed-major" && base.Major != p.fixedMajor {
+		return fmt.Errorf("refusing %s: major must stay %d under --scheme=fixed-major", sv.String(), p.fixedMajor)
+	}
+	if p.hasMin && Compare(base, p.minSV) < 0 {
+		return fmt.Errorf("refusing %s: below --min-tag %s", sv.String(), p.minSV.String())
+	}
+	for _, rr := range p.reserved {
+		if rr.Matches(base) {
+			return fmt.Errorf("refusing %s: falls in reserved range %s", sv.String(), rr.raw)
+		}
+	}
+	return nil
 }
 
 // Run computes and validates the release plan.
@@ -40,6 +115,11 @@ func (c *PlanCmd) Run(rt *runtime.Runtime) error {
 	fail := func(msg string) error {
 		gha.ErrorAnnotation(rt.Stdout, "", msg)
 		return &runtime.ExitError{Code: runtime.ExitFailure, Err: errors.New(msg), Printed: true}
+	}
+
+	policy, polErr := c.buildPolicy()
+	if polErr != nil {
+		return fail(polErr.Error())
 	}
 
 	commit := c.SHA
@@ -70,8 +150,12 @@ func (c *PlanCmd) Run(rt *runtime.Runtime) error {
 		if tag == "" {
 			return fail("push event requires --ref-name")
 		}
-		if !c.validReleaseTag(tag) {
+		sv, ok := c.parseReleaseTag(tag)
+		if !ok {
 			return fail(fmt.Sprintf("%s is not a release version", tag))
+		}
+		if err := policy.check(sv); err != nil {
+			return fail(err.Error())
 		}
 	case "workflow_dispatch":
 		if c.ReleaseTag != "" {
@@ -80,8 +164,12 @@ func (c *PlanCmd) Run(rt *runtime.Runtime) error {
 			}
 			dry = false
 			tag = c.ReleaseTag
-			if !c.validReleaseTag(tag) {
+			sv, ok := c.parseReleaseTag(tag)
+			if !ok {
 				return fail(fmt.Sprintf("%s is not a release version", tag))
+			}
+			if err := policy.check(sv); err != nil {
+				return fail(err.Error())
 			}
 			if !gitRefExists(rt, c.Dir, "refs/tags/"+tag) {
 				return fail(fmt.Sprintf("tag %s does not exist: release_tag never creates a tag", tag))
@@ -92,7 +180,7 @@ func (c *PlanCmd) Run(rt *runtime.Runtime) error {
 			}
 		} else {
 			var err error
-			tag, latestTag, dry, createTag, resume, summary, err = c.planBump(rt, commit, fail)
+			tag, latestTag, dry, createTag, resume, summary, err = c.planBump(rt, commit, policy, fail)
 			if err != nil {
 				return err
 			}
@@ -126,6 +214,7 @@ func (c *PlanCmd) Run(rt *runtime.Runtime) error {
 func (c *PlanCmd) planBump(
 	rt *runtime.Runtime,
 	commit string,
+	policy schemePolicy,
 	fail func(string) error,
 ) (tag, latestTag string, dry, createTag, resume bool, summary string, err error) {
 	switch c.DryRun {
@@ -157,13 +246,17 @@ func (c *PlanCmd) planBump(
 		return "", "", false, false, false, "", fail(fmt.Sprintf("list git tags: %v", err))
 	}
 
-	latestSV, hasLatest := findHighestStable(tags)
+	latestSV, hasLatest := findHighestStable(tags, policy)
 	if hasLatest {
 		latestTag = latestSV.String()
 	}
 
 	if !hasLatest {
-		initSV, ok := ParseStable(c.InitialVersion)
+		initStr := c.InitialVersion
+		if policy.hasMin && (initStr == "" || (policy.scheme == "fixed-major" && initStr == "v0.1.0")) {
+			initStr = policy.minSV.String()
+		}
+		initSV, ok := ParseStable(initStr)
 		if !ok {
 			return "", "", false, false, false, "", fail(fmt.Sprintf("invalid --initial-version %q", c.InitialVersion))
 		}
@@ -182,7 +275,7 @@ func (c *PlanCmd) planBump(
 			tag = latestTag
 			resume = true
 		} else {
-			nextSV, bErr := latestSV.Bump(bump)
+			nextSV, bErr := latestSV.BumpMapped(bump, policy.bumpMap)
 			if bErr != nil {
 				return "", "", false, false, false, "", fail(bErr.Error())
 			}
@@ -193,6 +286,9 @@ func (c *PlanCmd) planBump(
 	nextSV, ok := ParseStable(tag)
 	if !ok {
 		return "", "", false, false, false, "", fail(fmt.Sprintf("%s is not a release version (vMAJOR.MINOR.PATCH)", tag))
+	}
+	if err := policy.check(nextSV); err != nil {
+		return "", "", false, false, false, "", fail(err.Error())
 	}
 	if !c.AllowMajorV2 && nextSV.Major >= 2 {
 		return "", "", false, false, false, "", fail(fmt.Sprintf("refusing %s: major >= 2 needs a /vN module path first", tag))
@@ -237,13 +333,11 @@ func (c *PlanCmd) planBump(
 	return tag, latestTag, dry, createTag, resume, b.String(), nil
 }
 
-func (c *PlanCmd) validReleaseTag(tag string) bool {
+func (c *PlanCmd) parseReleaseTag(tag string) (Semver, bool) {
 	if c.AllowPrerelease {
-		_, ok := ParseRelease(tag)
-		return ok
+		return ParseRelease(tag)
 	}
-	_, ok := ParseStable(tag)
-	return ok
+	return ParseStable(tag)
 }
 
 func defaultBump(allowed []string) string {
@@ -256,13 +350,18 @@ func defaultBump(allowed []string) string {
 	return "minor"
 }
 
-func findHighestStable(tags []string) (Semver, bool) {
+func findHighestStable(tags []string, policy schemePolicy) (Semver, bool) {
 	var best Semver
 	found := false
 	for _, t := range tags {
 		sv, ok := ParseStable(t)
 		if !ok {
 			continue
+		}
+		if policy.scheme == "fixed-major" || policy.hasMin || len(policy.reserved) > 0 {
+			if err := policy.check(sv); err != nil {
+				continue
+			}
 		}
 		if !found || Compare(sv, best) > 0 {
 			best = sv

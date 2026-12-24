@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"go/build/constraint"
 	"io"
 	"os"
 	"os/exec"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/blackbirdworks/toolkit/internal/cache"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -27,20 +29,26 @@ var (
 
 // ChangedCmd resolves changed Go packages and runs batched linters.
 type ChangedCmd struct {
-	Files        []string      `arg:"" optional:"" help:"Explicit Go files to lint instead of diffing git."`
-	Base         string        `default:"origin/main" env:"LINT_BASE" help:"Base git ref for merge-base diff." name:"base"`
-	WIP          bool          `help:"Diff only uncommitted changes and HEAD~1." name:"wip"`
-	List         bool          `help:"Print resolved package patterns to stdout and exit without linting." name:"list"`
-	Only         string        `help:"File containing package patterns to intersect with (for CI shards)." name:"only"`
-	BatchSize    int           `default:"15" env:"LINT_BATCH" help:"Maximum packages per linter invocation." name:"batch-size"`
-	Timeout      string        `default:"30m" env:"LINT_TIMEOUT" help:"Per-batch linter timeout (Go duration)." name:"timeout"`
-	Concurrency  int           `default:"0" env:"LINT_CONCURRENCY" help:"golangci-lint concurrency (0 = GOFLAGS -p or nproc/2)." name:"concurrency"`
-	LockRetries  int           `default:"20" env:"LINT_LOCK_RETRIES" help:"Retries when another golangci-lint holds the lock." name:"lock-retries"`
-	LockWait     time.Duration `default:"15s" help:"Wait duration between lock retries." name:"lock-wait"`
-	ExcludeDirs  []string      `default:"testdata,vendor" help:"Directory path segments to skip." name:"exclude-dirs"`
-	FullTrigger  []string      `help:"Files whose changes force printing full-lint notice." name:"full-trigger"`
-	Dir          string        `default:"." help:"Repository directory." name:"dir"`
-	GolangciLint string        `default:"golangci-lint" env:"GOLANGCI_LINT" help:"Path to golangci-lint binary." name:"golangci-lint"`
+	Files            []string      `arg:"" optional:"" help:"Explicit Go files to lint instead of diffing git."`
+	Base             string        `default:"origin/main" env:"LINT_BASE" help:"Base git ref for merge-base diff." name:"base"`
+	WIP              bool          `help:"Diff only uncommitted changes and HEAD~1." name:"wip"`
+	List             bool          `help:"Print resolved package patterns to stdout and exit without linting." name:"list"`
+	Only             string        `help:"File containing package patterns to intersect with (for CI shards)." name:"only"`
+	BatchSize        int           `default:"15" env:"LINT_BATCH" help:"Maximum packages per linter invocation." name:"batch-size"`
+	Timeout          string        `default:"30m" env:"LINT_TIMEOUT" help:"Per-batch linter timeout (Go duration)." name:"timeout"`
+	Concurrency      int           `default:"0" env:"LINT_CONCURRENCY" help:"golangci-lint concurrency (0 = GOFLAGS -p or nproc/2)." name:"concurrency"`
+	LockRetries      int           `default:"20" env:"LINT_LOCK_RETRIES" help:"Retries when another golangci-lint holds the lock." name:"lock-retries"`
+	LockWait         time.Duration `default:"15s" help:"Wait duration between lock retries." name:"lock-wait"`
+	ExcludeDirs      []string      `default:"testdata,vendor" help:"Directory segments or path prefixes (containing /) to skip." name:"exclude-dirs"`
+	IncludeDotDirs   bool          `help:"Include dot-directories (excluded by default)." name:"include-dot-dirs"`
+	NoDetectTags     bool          `help:"Disable automatic build-tag detection for tag-constrained packages." name:"no-detect-tags"`
+	TrimCache        string        `default:"none" enum:"none,before,after,both" help:"Trim Go build cache before/after linting." name:"trim-cache"`
+	TrimCacheDir     string        `env:"GOCACHE" help:"Cache directory passed to cache trim." name:"trim-cache-dir"`
+	TrimCacheIfLow   bool          `help:"Only trim cache when free disk is low or cache exceeds threshold." name:"trim-cache-if-low"`
+	TrimCacheMinutes int           `default:"180" help:"Age threshold in minutes when trimming cache." name:"trim-cache-minutes"`
+	FullTrigger      []string      `help:"Files whose changes force printing full-lint notice." name:"full-trigger"`
+	Dir              string        `default:"." help:"Repository directory." name:"dir"`
+	GolangciLint     string        `default:"golangci-lint" env:"GOLANGCI_LINT" help:"Path to golangci-lint binary." name:"golangci-lint"`
 }
 
 type runStats struct {
@@ -78,7 +86,7 @@ func (c *ChangedCmd) Run(rt *runtime.Runtime) error {
 		return nil
 	}
 
-	patterns := resolvePackagePatterns(root, changedFiles, modDirs, c.ExcludeDirs)
+	patterns := resolvePackagePatterns(root, changedFiles, modDirs, c.ExcludeDirs, c.IncludeDotDirs)
 	if c.Only != "" {
 		allowed, err := readPatternFile(c.Only)
 		if err != nil {
@@ -105,7 +113,35 @@ func (c *ChangedCmd) Run(rt *runtime.Runtime) error {
 		return nil
 	}
 
-	return c.executeLinters(rt, root, patterns, logW)
+	if c.TrimCache == "before" || c.TrimCache == "both" {
+		c.runCacheTrim(rt, logW, "before")
+	}
+	lintErr := c.executeLinters(rt, root, patterns, logW)
+	if c.TrimCache == "after" || c.TrimCache == "both" {
+		c.runCacheTrim(rt, logW, "after")
+	}
+	return lintErr
+}
+
+func (c *ChangedCmd) runCacheTrim(rt *runtime.Runtime, logW io.Writer, phase string) {
+	trim := &cache.TrimCmd{
+		Dir:         c.TrimCacheDir,
+		IfLow:       c.TrimCacheIfLow,
+		Minutes:     c.TrimCacheMinutes,
+		MinFreeGB:   60,
+		MaxGB:       150,
+		AgedMinutes: 720,
+	}
+	trimRT := &runtime.Runtime{
+		Ctx:       rt.Ctx,
+		Stdin:     rt.Stdin,
+		Stdout:    logW,
+		Stderr:    rt.Stderr,
+		LookupEnv: rt.LookupEnv,
+	}
+	if err := trim.Run(trimRT); err != nil {
+		_, _ = fmt.Fprintf(logW, "lint-changed: cache trim (%s) warning: %v\n", phase, err)
+	}
 }
 
 func (c *ChangedCmd) collectInputs(rt *runtime.Runtime, root string, logW io.Writer) ([]string, []string, string, error) {
@@ -185,19 +221,28 @@ func hasTriggerChange(rt *runtime.Runtime, root, base string, triggers []string)
 	return len(bytes.TrimSpace(out)) > 0, nil
 }
 
-func resolvePackagePatterns(root string, files, modDirs, excludeDirs []string) []string {
-	exclSet := make(map[string]struct{}, len(excludeDirs))
+func resolvePackagePatterns(root string, files, modDirs, excludeDirs []string, includeDotDirs bool) []string {
+	exclSegs := make(map[string]struct{}, len(excludeDirs))
+	var exclPrefixes []string
 	for _, d := range excludeDirs {
-		d = strings.Trim(strings.TrimSpace(d), "/")
-		if d != "" {
-			exclSet[d] = struct{}{}
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
 		}
+		if strings.Contains(d, "/") {
+			norm := strings.Trim(filepath.ToSlash(d), "/")
+			if norm != "" {
+				exclPrefixes = append(exclPrefixes, norm)
+			}
+			continue
+		}
+		exclSegs[d] = struct{}{}
 	}
 
 	dirSet := make(map[string]struct{})
 	addDir := func(relDir string) {
 		relDir = filepath.ToSlash(filepath.Clean(relDir))
-		if isExcludedDir(relDir, exclSet) {
+		if isExcludedDir(relDir, exclSegs, exclPrefixes, includeDotDirs) {
 			return
 		}
 		fullDir := filepath.Join(root, filepath.FromSlash(relDir))
@@ -231,12 +276,20 @@ func resolvePackagePatterns(root string, files, modDirs, excludeDirs []string) [
 	return patterns
 }
 
-func isExcludedDir(relDir string, excl map[string]struct{}) bool {
-	if len(excl) == 0 {
+func isExcludedDir(relDir string, exclSegs map[string]struct{}, exclPrefixes []string, includeDotDirs bool) bool {
+	if relDir == "." {
 		return false
 	}
+	for _, pref := range exclPrefixes {
+		if relDir == pref || strings.HasPrefix(relDir, pref+"/") {
+			return true
+		}
+	}
 	for _, seg := range strings.Split(relDir, "/") {
-		if _, ok := excl[seg]; ok {
+		if !includeDotDirs && strings.HasPrefix(seg, ".") && seg != "." {
+			return true
+		}
+		if _, ok := exclSegs[seg]; ok {
 			return true
 		}
 	}
@@ -272,6 +325,12 @@ func (c *ChangedCmd) executeLinters(rt *runtime.Runtime, root string, patterns [
 		batchSize = 15
 	}
 
+	tagless := patterns
+	tagGroups := map[string][]string{}
+	if !c.NoDetectTags {
+		tagless, tagGroups = groupByBuildTags(rt, root, patterns, logW)
+	}
+
 	var stats runStats
 	overallOK := true
 
@@ -279,18 +338,56 @@ func (c *ChangedCmd) executeLinters(rt *runtime.Runtime, root string, patterns [
 	if glBin == "" {
 		glBin = "golangci-lint"
 	}
-	glArgs := []string{"run", "--timeout", c.Timeout, "--concurrency", strconv.Itoa(conc)}
-	if !c.runBatched(rt, root, "golangci-lint", glBin, glArgs, patterns, batchSize, hardTimeout, logW, &stats) {
-		overallOK = false
-	}
-	if !c.runBatched(rt, root, "go vet", "go", []string{"vet"}, patterns, batchSize, hardTimeout, logW, &stats) {
-		overallOK = false
+	var mulintBin string
+	if mulintOut, mErr := exec.CommandContext(rt.Ctx, "go", "tool", "-n", "mulint-vet").Output(); mErr == nil {
+		mulintBin = strings.TrimSpace(string(mulintOut))
 	}
 
-	if mulintOut, err := exec.CommandContext(rt.Ctx, "go", "tool", "-n", "mulint-vet").Output(); err == nil {
-		mulintBin := strings.TrimSpace(string(mulintOut))
+	keys := make([]string, 0, len(tagGroups)+1)
+	if len(tagless) > 0 {
+		keys = append(keys, "")
+	}
+	groupKeys := make([]string, 0, len(tagGroups))
+	for k := range tagGroups {
+		groupKeys = append(groupKeys, k)
+	}
+	sort.Strings(groupKeys)
+	keys = append(keys, groupKeys...)
+
+	for _, tags := range keys {
+		pats := tagless
+		if tags != "" {
+			pats = tagGroups[tags]
+		}
+		if len(pats) == 0 {
+			continue
+		}
+		glArgs := []string{"run", "--timeout", c.Timeout, "--concurrency", strconv.Itoa(conc)}
+		vetArgs := []string{"vet"}
+		if tags != "" {
+			glArgs = append(glArgs, "--build-tags", tags)
+			vetArgs = append(vetArgs, "-tags="+tags)
+		}
+		glDesc := "golangci-lint"
+		vetDesc := "go vet"
+		if tags != "" {
+			glDesc = fmt.Sprintf("golangci-lint [tags=%s]", tags)
+			vetDesc = fmt.Sprintf("go vet [tags=%s]", tags)
+		}
+		if !c.runBatched(rt, root, glDesc, glBin, glArgs, pats, batchSize, hardTimeout, logW, &stats) {
+			overallOK = false
+		}
+		if !c.runBatched(rt, root, vetDesc, "go", vetArgs, pats, batchSize, hardTimeout, logW, &stats) {
+			overallOK = false
+		}
 		if mulintBin != "" {
-			if !c.runBatched(rt, root, "mulint-vet", "go", []string{"vet", "-vettool=" + mulintBin}, patterns, batchSize, hardTimeout, logW, &stats) {
+			muArgs := []string{"vet", "-vettool=" + mulintBin}
+			muDesc := "mulint-vet"
+			if tags != "" {
+				muArgs = append(muArgs, "-tags="+tags)
+				muDesc = fmt.Sprintf("mulint-vet [tags=%s]", tags)
+			}
+			if !c.runBatched(rt, root, muDesc, "go", muArgs, pats, batchSize, hardTimeout, logW, &stats) {
 				overallOK = false
 			}
 		}
@@ -307,6 +404,111 @@ func (c *ChangedCmd) executeLinters(rt *runtime.Runtime, root string, patterns [
 
 	_, _ = fmt.Fprintf(logW, "lint-changed: SUMMARY: OK -- 0 issues across %d run(s)\n", stats.total)
 	return nil
+}
+
+func groupByBuildTags(rt *runtime.Runtime, root string, patterns []string, logW io.Writer) ([]string, map[string][]string) {
+	var tagless []string
+	groups := make(map[string][]string)
+	for _, p := range patterns {
+		if pkgHasDefaultFiles(rt, root, p) {
+			tagless = append(tagless, p)
+			continue
+		}
+		tags := detectDirBuildTags(filepath.Join(root, filepath.FromSlash(p)))
+		if tags == "" {
+			_, _ = fmt.Fprintf(logW, "lint-changed: skipping %s (every file is build-constrained and no tag could be determined)\n", p)
+			continue
+		}
+		_, _ = fmt.Fprintf(logW, "lint-changed: %s is build-tagged -- using tags: %s\n", p, tags)
+		groups[tags] = append(groups[tags], p)
+	}
+	return tagless, groups
+}
+
+func pkgHasDefaultFiles(rt *runtime.Runtime, root, pattern string) bool {
+	cmd := exec.CommandContext(rt.Ctx, "go", "list", "-e", "-f", "{{.GoFiles}}{{.TestGoFiles}}{{.XTestGoFiles}}", pattern)
+	cmd.Dir = root
+	out, err := cmd.Output()
+	if err != nil {
+		return false
+	}
+	cleaned := strings.NewReplacer("[", "", "]", "", " ", "", "\n", "", "\r", "", "\t", "").Replace(string(out))
+	return cleaned != ""
+}
+
+func detectDirBuildTags(dir string) string {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return ""
+	}
+	tagSet := make(map[string]struct{})
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+			continue
+		}
+		data, rErr := os.ReadFile(filepath.Join(dir, e.Name()))
+		if rErr != nil {
+			continue
+		}
+		sc := bufio.NewScanner(bytes.NewReader(data))
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if strings.HasPrefix(line, "package ") {
+				break
+			}
+			if !strings.HasPrefix(line, "//go:build ") && !strings.HasPrefix(line, "// +build ") {
+				continue
+			}
+			expr, pErr := constraint.Parse(line)
+			if pErr != nil {
+				continue
+			}
+			collectPositiveTags(expr, tagSet)
+		}
+	}
+	if len(tagSet) == 0 {
+		return ""
+	}
+	tags := make([]string, 0, len(tagSet))
+	for t := range tagSet {
+		tags = append(tags, t)
+	}
+	sort.Strings(tags)
+	return strings.Join(tags, ",")
+}
+
+func collectPositiveTags(expr constraint.Expr, out map[string]struct{}) {
+	switch e := expr.(type) {
+	case *constraint.TagExpr:
+		if !isStandardBuildTag(e.Tag) {
+			out[e.Tag] = struct{}{}
+		}
+	case *constraint.AndExpr:
+		collectPositiveTags(e.X, out)
+		collectPositiveTags(e.Y, out)
+	case *constraint.OrExpr:
+		collectPositiveTags(e.X, out)
+		collectPositiveTags(e.Y, out)
+	case *constraint.NotExpr:
+		// Skip negated tags so e.g. !windows does not select windows.
+	}
+}
+
+func isStandardBuildTag(tag string) bool {
+	if strings.HasPrefix(tag, "go1.") {
+		return true
+	}
+	switch tag {
+	case "", "go", "build", "ignore", "cgo",
+		"linux", "darwin", "windows", "freebsd", "netbsd", "openbsd",
+		"dragonfly", "solaris", "illumos", "aix", "android", "ios",
+		"js", "wasip1", "wasm", "plan9", "unix", "gc", "gccgo",
+		"amd64", "arm64", "386", "arm", "mips", "mips64", "ppc64",
+		"ppc64le", "riscv64", "s390x":
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *ChangedCmd) resolveConcurrency(rt *runtime.Runtime) int {

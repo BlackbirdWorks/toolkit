@@ -338,6 +338,59 @@ func TestChangedCmd(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "excludes dot-dirs and path-prefix entries while keeping matching sub-name",
+			setup: func(t *testing.T, dir string) (context.Context, map[string]string, lint.ChangedCmd) {
+				t.Helper()
+				runGit(t, dir, "init", "-q", "-b", "main")
+				writeFile(t, dir, "go.mod", "module example.com/demo\n\ngo 1.24\n")
+				writeFile(t, dir, ".hidden/h.go", "package h\n")
+				writeFile(t, dir, "pkg/.dot/d.go", "package d\n")
+				writeFile(t, dir, "desktop/main.go", "package main\n")
+				writeFile(t, dir, "pkg/desktop/ok.go", "package desktop\n")
+				writeFile(t, dir, "sub/mod/a.go", "package mod\n")
+				runGit(t, dir, "add", ".")
+				runGit(t, dir, "commit", "-q", "-m", "base")
+				return nil, nil, lint.ChangedCmd{
+					Files:       []string{".hidden/h.go", "pkg/.dot/d.go", "desktop/main.go", "pkg/desktop/ok.go", "sub/mod/a.go"},
+					ExcludeDirs: []string{"/desktop", "sub/mod"},
+					List:        true,
+					Dir:         dir,
+				}
+			},
+			wantStdout: "./pkg/desktop\n",
+		},
+		{
+			name: "detects build tags groups invocations and skips ignore-only package",
+			setup: func(t *testing.T, dir string) (context.Context, map[string]string, lint.ChangedCmd) {
+				t.Helper()
+				runGit(t, dir, "init", "-q", "-b", "main")
+				writeFile(t, dir, "go.mod", "module example.com/demo\n\ngo 1.24\n")
+				writeFile(t, dir, "pkg/plain/p.go", "package plain\n\nfunc P() {}\n")
+				writeFile(t, dir, "pkg/e2e/e_test.go", "//go:build e2e && !windows\n\npackage e2e\n\nimport \"testing\"\n\nfunc TestE(t *testing.T) {}\n")
+				writeFile(t, dir, "pkg/ign/i.go", "//go:build ignore\n\npackage ign\n")
+				runGit(t, dir, "add", ".")
+				runGit(t, dir, "commit", "-q", "-m", "base")
+				cacheDir := filepath.Join(dir, "gocache")
+				fakeGL := writeFakeScript(t, dir, "golangci-lint", "echo \"GL_ARGS: $*\"\nexit 0\n")
+				return nil, nil, lint.ChangedCmd{
+					Files:        []string{"pkg/plain/p.go", "pkg/e2e/e_test.go", "pkg/ign/i.go"},
+					Timeout:      "1m",
+					Concurrency:  1,
+					Dir:          dir,
+					GolangciLint: fakeGL,
+					TrimCache:    "both",
+					TrimCacheDir: cacheDir,
+				}
+			},
+			wantStdoutAll: []string{
+				"pkg/e2e is build-tagged -- using tags: e2e",
+				"skipping ./pkg/ign",
+				"--build-tags e2e",
+				"cache-trim:",
+				"SUMMARY: OK",
+			},
+		},
 	}
 
 	for _, tc := range tests {

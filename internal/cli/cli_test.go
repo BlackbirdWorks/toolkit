@@ -201,3 +201,133 @@ func TestCLI(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitAndExpandArgs(t *testing.T) {
+	t.Parallel()
+
+	t.Run("shell args", func(t *testing.T) {
+		t.Parallel()
+
+		tests := []struct {
+			name    string
+			input   string
+			want    []string
+			wantErr bool
+		}{
+			{
+				name:  "double-quoted marker with spaces",
+				input: `github pr-comment --marker "<!-- my marker -->" --body-file out.md`,
+				want:  []string{"github", "pr-comment", "--marker", "<!-- my marker -->", "--body-file", "out.md"},
+			},
+			{
+				name:  "single-quoted and multiline args",
+				input: "retry\n  --attempts 2\n  -- 'echo hello world'",
+				want:  []string{"retry", "--attempts", "2", "--", "echo hello world"},
+			},
+			{
+				name:  "escaped characters outside and inside double quotes",
+				input: `a\ b "x\"y\\z\n"`,
+				want:  []string{"a b", `x"y\z\n`},
+			},
+			{
+				name:    "unclosed double quote fails",
+				input:   `--marker "oops`,
+				wantErr: true,
+			},
+			{
+				name:    "unclosed single quote fails",
+				input:   `--marker 'oops`,
+				wantErr: true,
+			},
+			{
+				name:    "trailing backslash fails",
+				input:   `--marker \`,
+				wantErr: true,
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				got, err := cli.SplitShellArgs(tc.input)
+				if tc.wantErr {
+					assert.Error(t, err)
+					return
+				}
+				assert.NoError(t, err)
+				assert.Equal(t, tc.want, got)
+			})
+		}
+	})
+
+	t.Run("dispatch modes in cli.Main", func(t *testing.T) {
+		t.Parallel()
+
+		noEnv := func(string) (string, bool) { return "", false }
+		tests := []struct {
+			name          string
+			args          []string
+			wantCode      int
+			wantStdoutAll []string
+			wantStderrAll []string
+		}{
+			{
+				name:          "run-args-shell preserves spaces in quoted argument",
+				args:          []string{"--run-args-shell", "retry --attempts 1 --pause 1ms -- sh -c \"echo hello world\""},
+				wantCode:      runtime.ExitOK,
+				wantStdoutAll: []string{"hello world\n"},
+			},
+			{
+				name:          "run-args-json passes array arguments",
+				args:          []string{"--run-args-json", `["retry","--attempts","1","--pause","1ms","--","sh","-c","echo json ok"]`},
+				wantCode:      runtime.ExitOK,
+				wantStdoutAll: []string{"json ok\n"},
+			},
+			{
+				name:          "run-args-lines passes one arg per line",
+				args:          []string{"--run-args-lines", "retry\n--attempts\n1\n--pause\n1ms\n--\nsh\n-c\necho line ok\n\n"},
+				wantCode:      runtime.ExitOK,
+				wantStdoutAll: []string{"line ok\n"},
+			},
+			{
+				name:          "invalid json fails with ExitUsage",
+				args:          []string{"--run-args-json", `{not-array}`},
+				wantCode:      runtime.ExitUsage,
+				wantStderrAll: []string{"parse JSON args array"},
+			},
+			{
+				name:          "null json fails with ExitUsage",
+				args:          []string{"--run-args-json", `null`},
+				wantCode:      runtime.ExitUsage,
+				wantStderrAll: []string{"not null"},
+			},
+			{
+				name:          "unclosed quote in shell mode fails with ExitUsage",
+				args:          []string{"--run-args-shell", `ci-ok --needs "{`},
+				wantCode:      runtime.ExitUsage,
+				wantStderrAll: []string{"unclosed double quote"},
+			},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				var stdout, stderr bytes.Buffer
+				code := cli.Main(context.Background(), tc.args, nil, &stdout, &stderr, noEnv, cli.BuildInfo{Version: "test"})
+				assert.Equal(t, tc.wantCode, code)
+				for _, want := range tc.wantStdoutAll {
+					assert.Contains(t, stdout.String(), want)
+				}
+				for _, want := range tc.wantStderrAll {
+					assert.Contains(t, stderr.String(), want)
+				}
+			})
+		}
+	})
+
+	t.Run("resolve argv0 maps toolkit-import-binary", func(t *testing.T) {
+		t.Parallel()
+		got := cli.ResolveArgv0("/usr/local/bin/toolkit-import-binary", []string{"zigbuild", "--target=x86_64-unknown-linux-gnu"})
+		assert.Equal(t, []string{"release", "import-binary", "--", "zigbuild", "--target=x86_64-unknown-linux-gnu"}, got)
+		same := cli.ResolveArgv0("toolkit", []string{"ci-ok"})
+		assert.Equal(t, []string{"ci-ok"}, same)
+	})
+}
