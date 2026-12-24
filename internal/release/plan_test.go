@@ -343,6 +343,139 @@ func TestPlanCmd(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "fixed-major scheme uses min-tag when only reserved tags exist",
+			setup: func(t *testing.T) (release.PlanCmd, string, string) {
+				t.Helper()
+				dir := initRepo(t, "v1.0.1", "v1.0.18", "v2.0.0")
+				return release.PlanCmd{
+					EventName:      "workflow_dispatch",
+					Ref:            "refs/heads/main",
+					Bump:           "minor",
+					DryRun:         "true",
+					AllowedBumps:   []string{"minor", "major"},
+					InitialVersion: "v0.1.0",
+					Scheme:         "fixed-major",
+					FixedMajor:     1,
+					MinTag:         "v1.1.0",
+					ReserveRanges:  []string{"v1.0.x"},
+					Dir:            dir,
+				}, filepath.Join(dir, "out"), ""
+			},
+			wantKV: map[string]string{"tag": "v1.1.0", "latest": ""},
+		},
+		{
+			name: "fixed-major scheme maps major bump to middle segment",
+			setup: func(t *testing.T) (release.PlanCmd, string, string) {
+				t.Helper()
+				dir := initRepo(t, "v1.0.18", "v1.2.4")
+				return release.PlanCmd{
+					EventName:      "workflow_dispatch",
+					Ref:            "refs/heads/main",
+					Bump:           "major",
+					DryRun:         "true",
+					AllowedBumps:   []string{"minor", "major"},
+					InitialVersion: "v0.1.0",
+					Scheme:         "fixed-major",
+					FixedMajor:     1,
+					MinTag:         "v1.1.0",
+					ReserveRanges:  []string{"v1.0.0-v1.0.18"},
+					Dir:            dir,
+				}, filepath.Join(dir, "out"), ""
+			},
+			wantKV: map[string]string{"tag": "v1.3.0", "latest": "v1.2.4"},
+		},
+		{
+			name: "fixed-major scheme maps minor bump to last segment",
+			setup: func(t *testing.T) (release.PlanCmd, string, string) {
+				t.Helper()
+				dir := initRepo(t, "v1.2.4")
+				return release.PlanCmd{
+					EventName:      "workflow_dispatch",
+					Ref:            "refs/heads/main",
+					Bump:           "minor",
+					DryRun:         "true",
+					AllowedBumps:   []string{"minor", "major"},
+					InitialVersion: "v0.1.0",
+					Scheme:         "fixed-major",
+					FixedMajor:     1,
+					MinTag:         "v1.1.0",
+					ReserveRanges:  []string{"v1.0.*"},
+					Dir:            dir,
+				}, filepath.Join(dir, "out"), ""
+			},
+			wantKV: map[string]string{"tag": "v1.2.5"},
+		},
+		{
+			name: "release-tag inside reserved range is refused",
+			setup: func(t *testing.T) (release.PlanCmd, string, string) {
+				t.Helper()
+				return release.PlanCmd{
+					EventName:     "workflow_dispatch",
+					Ref:           "refs/tags/v1.0.5",
+					ReleaseTag:    "v1.0.5",
+					DryRun:        "false",
+					Scheme:        "fixed-major",
+					FixedMajor:    1,
+					MinTag:        "v1.1.0",
+					ReserveRanges: []string{"v1.0.x"},
+					Dir:           initRepo(t, "v1.0.5"),
+				}, "", ""
+			},
+			wantErr:    true,
+			wantStdout: "below --min-tag",
+		},
+		{
+			name: "push tag in reserved range refused",
+			setup: func(t *testing.T) (release.PlanCmd, string, string) {
+				t.Helper()
+				return release.PlanCmd{
+					EventName:     "push",
+					RefName:       "v1.0.5",
+					AllowPush:     true,
+					ReserveRanges: []string{"v1.0.5"},
+					Dir:           initRepo(t, "v1.0.5"),
+				}, "", ""
+			},
+			wantErr:    true,
+			wantStdout: "reserved range",
+		},
+		{
+			name: "invalid bump-map fails",
+			setup: func(t *testing.T) (release.PlanCmd, string, string) {
+				t.Helper()
+				return release.PlanCmd{
+					EventName: "workflow_dispatch",
+					BumpMap:   []string{"bad"},
+					Dir:       initRepo(t),
+				}, "", ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid min-tag fails",
+			setup: func(t *testing.T) (release.PlanCmd, string, string) {
+				t.Helper()
+				return release.PlanCmd{
+					EventName: "workflow_dispatch",
+					MinTag:    "not-semver",
+					Dir:       initRepo(t),
+				}, "", ""
+			},
+			wantErr: true,
+		},
+		{
+			name: "invalid reserve-range fails",
+			setup: func(t *testing.T) (release.PlanCmd, string, string) {
+				t.Helper()
+				return release.PlanCmd{
+					EventName:     "workflow_dispatch",
+					ReserveRanges: []string{"v1.2.3.4"},
+					Dir:           initRepo(t),
+				}, "", ""
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tc := range tests {

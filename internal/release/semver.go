@@ -1,9 +1,11 @@
 package release
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"golang.org/x/mod/semver"
 )
@@ -98,4 +100,92 @@ func parseAnyPrereleaseBase(tag string) (Semver, bool) {
 	minor, _ := strconv.Atoi(m[2])
 	patch, _ := strconv.Atoi(m[3])
 	return Semver{Major: major, Minor: minor, Patch: patch}, true
+}
+
+// BumpMapped returns the next stable version using an explicit bump-name to segment mapping.
+func (s Semver) BumpMapped(bump string, mapping map[string]string) (Semver, error) {
+	seg := bump
+	if mapped, ok := mapping[bump]; ok {
+		seg = mapped
+	}
+	return s.Bump(seg)
+}
+
+// ReserveRange matches a single version, a wildcard minor/patch pattern (e.g. v1.0.x or v1.0.*),
+// or an inclusive version range (e.g. v1.0.0-v1.0.18).
+type ReserveRange struct {
+	raw        string
+	exact      *Semver
+	hasMin     bool
+	min        Semver
+	hasMax     bool
+	max        Semver
+	majorOnly  *int
+	majorMinor *[2]int
+}
+
+// ParseReserveRange parses a reserved version range specification.
+func ParseReserveRange(spec string) (ReserveRange, error) {
+	s := strings.TrimSpace(spec)
+	if s == "" {
+		return ReserveRange{}, errors.New("empty reserve range")
+	}
+	rr := ReserveRange{raw: s}
+
+	if left, right, ok := strings.Cut(s, "-"); ok {
+		lo, okLo := ParseStable(strings.TrimSpace(left))
+		hi, okHi := ParseStable(strings.TrimSpace(right))
+		if !okLo || !okHi || Compare(lo, hi) > 0 {
+			return ReserveRange{}, fmt.Errorf("invalid reserve range %q", spec)
+		}
+		rr.hasMin, rr.min = true, lo
+		rr.hasMax, rr.max = true, hi
+		return rr, nil
+	}
+
+	if sv, ok := ParseStable(s); ok {
+		rr.exact = &sv
+		return rr, nil
+	}
+
+	trimmed := strings.TrimPrefix(s, "v")
+	parts := strings.Split(trimmed, ".")
+	if len(parts) == 3 && (parts[2] == "x" || parts[2] == "*") {
+		maj, errMaj := strconv.Atoi(parts[0])
+		minV, errMin := strconv.Atoi(parts[1])
+		if errMaj == nil && errMin == nil && maj >= 0 && minV >= 0 {
+			pair := [2]int{maj, minV}
+			rr.majorMinor = &pair
+			return rr, nil
+		}
+	}
+	if len(parts) == 3 && (parts[1] == "x" || parts[1] == "*") && (parts[2] == "x" || parts[2] == "*") {
+		maj, errMaj := strconv.Atoi(parts[0])
+		if errMaj == nil && maj >= 0 {
+			rr.majorOnly = &maj
+			return rr, nil
+		}
+	}
+	return ReserveRange{}, fmt.Errorf("invalid reserve range %q (want v1.0.x, v1.0.0, or v1.0.0-v1.0.18)", spec)
+}
+
+// Matches reports whether sv falls inside the reserved range.
+func (r ReserveRange) Matches(sv Semver) bool {
+	base := Semver{Major: sv.Major, Minor: sv.Minor, Patch: sv.Patch}
+	if r.exact != nil {
+		return Compare(base, *r.exact) == 0
+	}
+	if r.majorMinor != nil {
+		return base.Major == r.majorMinor[0] && base.Minor == r.majorMinor[1]
+	}
+	if r.majorOnly != nil {
+		return base.Major == *r.majorOnly
+	}
+	if r.hasMin && Compare(base, r.min) < 0 {
+		return false
+	}
+	if r.hasMax && Compare(base, r.max) > 0 {
+		return false
+	}
+	return r.hasMin || r.hasMax
 }
