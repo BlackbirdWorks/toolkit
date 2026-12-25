@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
@@ -28,6 +30,7 @@ type Cmd struct {
 // SoftCmd runs a command that is allowed to fail and writes cause= to GITHUB_OUTPUT.
 type SoftCmd struct {
 	Title   string   `default:"PGO" help:"Warning annotation title to capture from output." name:"title"`
+	Log     string   `help:"Also write the command's stdout to this file (as with tee)." name:"log"`
 	Command []string `arg:"" help:"Command and arguments to execute (use -- before flags)." passthrough:"partial"`
 }
 
@@ -51,6 +54,17 @@ func (c *SoftCmd) Run(rt *runtime.Runtime) error {
 	cmd.Stdin = rt.Stdin
 	cmd.Stdout = mw
 	cmd.Stderr = mw
+	if c.Log != "" {
+		f, ferr := os.Create(c.Log)
+		if ferr != nil {
+			return fmt.Errorf("create --log: %w", ferr)
+		}
+		defer func() { _ = f.Close() }()
+		// two writers mean two copying goroutines: they share the capture behind one lock
+		shared := &lockedWriter{w: mw}
+		cmd.Stdout = io.MultiWriter(shared, f)
+		cmd.Stderr = shared
+	}
 	err := cmd.Run()
 
 	status := 0
@@ -74,6 +88,17 @@ func (c *SoftCmd) Run(rt *runtime.Runtime) error {
 		return &runtime.ExitError{Code: status, Err: err, Printed: true}
 	}
 	return nil
+}
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // ExtractCause extracts warnings titled title and, on non-zero status, the first error line

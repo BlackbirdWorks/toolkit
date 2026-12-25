@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
@@ -23,6 +24,11 @@ type PGOCmd struct {
 	Merge      MergeCmd      `cmd:"" help:"Merge .profraw files into a .profdata file via llvm-profdata."`
 	Build      BuildCmd      `cmd:"" help:"Build an optimised Rust binary with -Cprofile-use and verify missing-function count."`
 	Adopt      AdoptCmd      `cmd:"" help:"Replace plain prebuilt binaries with optimised binaries and warn loudly for fallbacks."`
+	Train      TrainCmd      `cmd:"" help:"Run the training workload against an instrumented binary."`
+	Profile    ProfileCmd    `cmd:"" help:"Instrument, train and merge on this machine."`
+	Check      CheckCmd      `cmd:"" help:"Run the training workload once against an optimised binary."`
+	Ship       ShipCmd       `cmd:"" help:"Optimise the native and cross targets, each falling back to plain."`
+	Measure    MeasureCmd    `cmd:"" help:"Report plain against optimised numbers; never fails."`
 }
 
 // InstrumentCmd builds an instrumented binary for collecting raw profiles.
@@ -152,7 +158,7 @@ func (c *MergeCmd) Run(rt *runtime.Runtime) error {
 
 // BuildCmd compiles a Rust binary with -Cprofile-use and verifies the profile matches workspace functions.
 type BuildCmd struct {
-	Target       string `help:"Rust target triple (optional .glibc suffix for zigbuild)." name:"target" required:""`
+	Target       string `help:"Rust target triple, optional .glibc suffix (default: host)." name:"target"`
 	Package      string `help:"Cargo package name (-p)." name:"package" required:""`
 	Binary       string `help:"Output binary name inside target/<triple>/release (defaults to --package)." name:"binary"`
 	Profile      string `help:"Path to merged .profdata file." name:"profile" required:""`
@@ -166,6 +172,9 @@ type BuildCmd struct {
 	TargetDir    string `env:"CARGO_TARGET_DIR" help:"Cargo target directory (default: <dir>/target)." name:"target-dir"`
 	Cargo        string `default:"cargo" env:"CARGO" help:"Path to cargo executable." name:"cargo"`
 	Rustc        string `default:"rustc" env:"RUSTC" help:"Path to rustc executable." name:"rustc"`
+
+	Workload    string        `help:"Workload YAML file: a binary built for this machine must answer it." name:"workload"`
+	StopTimeout time.Duration `default:"90s" help:"Wait after an interrupt before killing the workload." name:"stop-timeout"`
 }
 
 // Run builds with the profile, gates on missing-function count, and installs to --out with mode 0755 on success.
@@ -190,7 +199,17 @@ func (c *BuildCmd) Run(rt *runtime.Runtime) error {
 	if targetDir == "" {
 		targetDir = filepath.Join(rootAbs, "target")
 	}
-	triple := stripGlibc(c.Target)
+	var host string
+	if c.Target == "" || c.Workload != "" {
+		if host, err = rustcHostTriple(rt, c.Rustc); err != nil {
+			return err
+		}
+	}
+	target := c.Target
+	if target == "" {
+		target = host
+	}
+	triple := stripGlibc(target)
 	binName := c.Binary
 	if binName == "" {
 		binName = c.Package
@@ -214,7 +233,7 @@ func (c *BuildCmd) Run(rt *runtime.Runtime) error {
 	}
 
 	var logBuf bytes.Buffer
-	args := cargoBuildArgs(c.Builder, c.Auditable, c.Target, c.Package)
+	args := cargoBuildArgs(c.Builder, c.Auditable, target, c.Package)
 	cmd := exec.CommandContext(rt.Ctx, c.Cargo, args...)
 	cmd.Dir = rootAbs
 	cmd.Env = replaceEnv(os.Environ(), map[string]string{
@@ -250,8 +269,22 @@ func (c *BuildCmd) Run(rt *runtime.Runtime) error {
 	}
 
 	built := filepath.Join(useDir, triple, "release", binName)
+	// a cross build cannot run here: whoever ships it has to check it on a machine of its architecture
+	if c.Workload != "" && triple == host {
+		err := workloadRun{
+			file: c.Workload, binary: built, dir: rootAbs, targetDir: c.TargetDir, stopTimeout: c.StopTimeout,
+			out: rt.Stdout, errOut: rt.Stderr,
+		}.run(rt)
+		if err != nil {
+			return err
+		}
+	}
 	if err := runtime.CopyFile(built, outAbs, 0o755); err != nil {
 		return err
+	}
+	if c.Workload != "" && triple != host {
+		notePGO(rt, triple+": built with the profile, not run yet")
+		return nil
 	}
 	notePGO(rt, fmt.Sprintf("%s: PGO", triple))
 	return nil

@@ -15,6 +15,8 @@ type Cmd struct {
 	SignatureVersions SignatureVersionsCmd `cmd:"" help:"Filter GHCR package versions carrying only cosign/referrer tags of a digest." name:"signature-versions"`
 	CleanupStaging    CleanupStagingCmd    `cmd:"" help:"Delete the staging image and its signature versions from GHCR." name:"cleanup-staging"`
 	Prune             PruneCmd             `cmd:"" help:"Delete old GitHub Releases while keeping the newest N."`
+	NotesFooter       NotesFooterCmd       `cmd:"" help:"Write a release notes footer from report files." name:"notes-footer"`
+	PrebuiltEnv       PrebuiltEnvCmd       `cmd:"" help:"Prepare a GoReleaser run that imports prebuilt binaries." name:"prebuilt-env"`
 	ExportBinaries    ExportBinariesCmd    `cmd:"" help:"Copy GoReleaser-built binaries into <out>/<triple>/<name>." name:"export-binaries"`
 	ImportBinary      ImportBinaryCmd      `cmd:"" help:"Place a prebuilt binary into target/<triple>/release/<name> for GoReleaser." name:"import-binary"`
 	VerifyFiles       VerifyFilesCmd       `cmd:"" help:"Download draft release assets by ID and verify checksums, signature, and attestations." name:"verify-files"`

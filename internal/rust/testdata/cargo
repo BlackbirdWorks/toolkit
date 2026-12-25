@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Fake cargo. In the workspace (the working directory): fail-<phase>-<triple> makes that build fail,
+# broken-<phase>-<triple> makes it produce a binary that does not answer the workload.
+while (($#)); do
+  if [[ "$1" == --target ]]; then triple="${2%%.*}"; fi
+  shift
+done
+phase=optimised
+[[ "$RUSTFLAGS" == *-Cprofile-generate* ]] && phase=instrumented
+if [[ -e "fail-$phase-$triple" ]]; then
+  echo "   Compiling app"
+  echo "error: $phase build broke for $triple"
+  exit 101
+fi
+content="$phase-$triple"
+[[ -e "broken-$phase-$triple" ]] && content="broken"
+mkdir -p "$CARGO_TARGET_DIR/$triple/release"
+echo "$content" > "$CARGO_TARGET_DIR/$triple/release/app"

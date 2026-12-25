@@ -71,7 +71,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 
 | Group | Subcommands |
 |---|---|
-| `toolkit rust` | `pgo instrument\|merge\|build\|adopt`, `fuzz list\|run\|corpus merge`, `coverage merge\|report`, `export-binaries`, `import-binary` |
+| `toolkit rust` | `pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure`, `fuzz list\|run\|corpus merge`, `coverage merge\|report`, `export-binaries`, `import-binary` |
 | `toolkit go` | `pgo changed\|validate`, `lint changed\|modimpact`, `shard packages\|tests\|groups`, `coverage merge\|report\|check-head`, `fuzz list\|run`, `setup-env`, `cache-trim`, `check gosum\|sarif-normalize` |
 
 ## CLI Command Reference
@@ -89,9 +89,9 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit lint changed` | `gopherstack/scripts/lint-changed.sh` (auto build-tag detection/grouping, dot-dir & path-prefix exclusions, `--trim-cache`) |
 | `toolkit fuzz list\|run` | Go & Rust fuzz target discovery and execution (`--config`, `--keep-dir`, auto `-dict=`, `--minimise`, `--max-kept-bytes`, duration bounds, preserves `RUSTUP_TOOLCHAIN`) |
 | `toolkit fuzz corpus merge` | Replace only per-target corpus directories present in `--from` inside `--into` |
-| `toolkit rust pgo instrument\|merge\|build\|adopt` | `semaffore/.github/ci-scripts/pgo-train.sh` (also aliased at `toolkit pgo ...`) |
+| `toolkit rust pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure` | `semaffore/.github/ci-scripts/pgo-train.sh` (also aliased at `toolkit pgo ...`) |
 | `toolkit go pgo changed\|validate` | Byte-for-byte Go PGO profile diff and `go tool pprof` validation |
-| `toolkit step soft` | `semaffore/.github/ci-scripts/pgo-step.sh` (streams output, records `cause=`, preserves exit status) |
+| `toolkit step soft` | `semaffore/.github/ci-scripts/pgo-step.sh` (streams output, records `cause=`, preserves exit status; `--log FILE` keeps a copy of stdout) |
 | `toolkit step report` | `semaffore/.github/ci-scripts/pgo-report.sh` (warnings, summary lines, `failed=` output; never fails job) |
 | `toolkit tool install` | Manifest-driven, SHA-256-verified binary/tree installer (`.tar.gz`, `.tar.xz`, `.zip`, raw; supports `version_file`/`version_regex` and `checksums_url`) |
 | `toolkit runner swap` | Create/enable Linux swap file (skips when swap already active unless `--replace`) |
@@ -102,6 +102,8 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit release publish` | Tag verified image digest (version tag first, moving tags second), publish draft release last with matching `make_latest` |
 | `toolkit release verify-files` | Download draft release assets by numeric ID, verify SHA-256 checksums, `cosign verify-blob`, and `gh attestation verify` |
 | `toolkit release verify-images` | Verify `cosign verify`, `gh attestation verify oci://...`, and required platforms for every image in `images.json` |
+| `toolkit release notes-footer` | Release notes footer (heading, sentence, fenced report lines in file name order) for `goreleaser release --release-footer`; prints the number of files, exits 0 with none |
+| `toolkit release prebuilt-env` | Create the `toolkit-import-binary` link beside toolkit and write `SOURCE_DATE_EPOCH` (commit time of `HEAD`) to `GITHUB_ENV` |
 | `toolkit release export-binaries` | Copy GoReleaser-built binaries (`dist/<name>_<triple>*/<name>`) to `<out>/<triple>/<name>` |
 | `toolkit release import-binary` | Stand in for `cargo zigbuild` during publish (also invoked directly via `toolkit-import-binary` symlink) |
 | `toolkit release prune` | Delete old GitHub Releases and assets while keeping the newest N (tags preserved by default) |
@@ -166,6 +168,23 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 ### Rust PGO Build Note
 
 `toolkit rust pgo instrument` and `toolkit rust pgo build` MUST run with the same `--builder` (`build` or `zigbuild`) on the same host architecture so build-script and proc-macro metadata hashes match.
+
+### Rust PGO Training Workload
+
+`train`, `profile`, `build`, `check`, `ship` and `measure` take `--workload FILE`. The `run` command starts the binary under test, sends the requests, stops it so that the profile is written, and fails on a wrong answer. `{binary}`, `{work}` (a new empty directory) and `{target_dir}` are replaced in the arguments. `rows` is a regular expression for the output lines that `measure` reports.
+
+```yaml
+env:
+  PYTHONDONTWRITEBYTECODE: "1"
+prepare:
+  - [cargo, build, --release, --locked, -p, loadgen]
+run: [python3, bench/train.py, "{work}", "{binary}", "{target_dir}/release/loadgen"]
+rows: req/s
+```
+
+On cancellation the workload's process group gets an interrupt, then is killed after `--stop-timeout`.
+
+`ship` optimises the native target (instrument, train, merge, build, adopt) and then the cross target from `--cross-raw-dir`. A target that fails keeps its plain binary and warns. The cross-built binary and its plain copy (`<binary>-plain`) go to `--unchecked/<triple>/` for `check` on a machine of that architecture; adopt it with `adopt --require-outcome`.
 
 ### Split GoReleaser Build and Publish (Prebuilt Binaries)
 

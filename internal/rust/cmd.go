@@ -11,7 +11,7 @@ import (
 
 // Cmd groups all Rust-specific toolkit subcommands.
 type Cmd struct {
-	PGO            PGOCmd                    `cmd:"" help:"Rust profile-guided optimisation (instrument, merge, build, adopt)."`
+	PGO            PGOCmd                    `cmd:"" help:"Rust profile-guided optimisation (instrument, train, build, ship, check, measure, adopt)."`
 	Fuzz           RustFuzzCmd               `cmd:"" help:"Discover, run, and merge corpora for cargo-fuzz targets."`
 	Coverage       RustCoverageCmd           `cmd:"" help:"Merge and report LCOV coverage profiles (cargo llvm-cov)."`
 	ExportBinaries release.ExportBinariesCmd `cmd:"" help:"Copy GoReleaser-built binaries into <out>/<triple>/<name>." name:"export-binaries"`
