@@ -40,8 +40,8 @@ A commit pin covers the action's files, not the release archive it downloads: th
 ```yaml
 - uses: BlackbirdWorks/toolkit@<commit SHA of the release tag>
   with:
-    version: v0.2.2
-    checksums-sha256: <value for v0.2.2>
+    version: v0.2.3
+    checksums-sha256: <value for v0.2.3>
     require-checksum: "true"
     args: check gosum
 ```
@@ -54,7 +54,7 @@ A commit pin covers the action's files, not the release archive it downloads: th
 Each release run prints the value in its job summary. To read it yourself, or to refresh it when moving to a new version:
 
 ```bash
-gh release download v0.2.2 --repo BlackbirdWorks/toolkit --pattern checksums.txt --output - | sha256sum
+gh release download v0.2.3 --repo BlackbirdWorks/toolkit --pattern checksums.txt --output - | sha256sum
 ```
 
 Update bots do not recompute this value: change `version`, the commit SHA and `checksums-sha256` in the same pull request.
