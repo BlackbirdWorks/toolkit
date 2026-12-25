@@ -17,8 +17,13 @@ var (
 )
 
 func main() {
-	signals := make(chan os.Signal, 1)
-	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	signals := make(chan os.Signal, 2)
+	stopSignals := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT}
+	// a hangup that was ignored at the start stays ignored, as under nohup
+	if !signal.Ignored(syscall.SIGHUP) {
+		stopSignals = append(stopSignals, syscall.SIGHUP)
+	}
+	signal.Notify(signals, stopSignals...)
 	ctx, stop := proc.NotifyContext(context.Background(), signals, func() { signal.Stop(signals) })
 
 	code := cli.Main(

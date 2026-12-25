@@ -87,7 +87,7 @@ func TestPGO_ExtraPaths(t *testing.T) {
 		dir := t.TempDir()
 		rt, stdout, _ := makeRT("")
 		err := (&rust.AdoptCmd{Optimised: dir, Prebuilt: filepath.Join(dir, "nope"), Name: "app"}).Run(rt)
-		require.ErrorContains(t, err, "read --prebuilt")
+		require.ErrorContains(t, err, "--prebuilt")
 
 		pre := filepath.Join(dir, "pre")
 		opt := filepath.Join(dir, "opt")

@@ -38,6 +38,14 @@ type SoftCmd struct {
 	StopTimeout time.Duration `default:"90s" help:"Wait after an interrupt before terminating the command." name:"stop-timeout"`
 }
 
+// Help is the detailed help of the command.
+func (SoftCmd) Help() string {
+	return "When stdin is a terminal the command stays in toolkit's process group, so that it can read the " +
+		"terminal. Otherwise it has a group of its own, which SIGINT, SIGTERM, SIGHUP and SIGQUIT to " +
+		"toolkit stop. An uncatchable kill (SIGKILL) of toolkit leaves behind children that ignore the " +
+		"interrupt: toolkit cannot stop them any more."
+}
+
 // Run executes the command, captures warning/error cause, and returns the command exit code.
 func (c *SoftCmd) Run(rt *runtime.Runtime) error {
 	cmdArgs := c.Command

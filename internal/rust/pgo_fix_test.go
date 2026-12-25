@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -142,14 +143,50 @@ func TestShipFallbacks(t *testing.T) {
 	}
 }
 
+// Without --require-outcome a missing plain binary is a warning: the step that should have made it may have
+// failed softly. With it, and for a wrong path, it is a usage error.
 func TestAdoptNothingToReplace(t *testing.T) {
 	t.Parallel()
 
-	dir := t.TempDir()
-	rt, _, _ := makeRT("")
-	err := (&rust.AdoptCmd{Optimised: dir, Prebuilt: dir, Name: "app", Triple: x86}).Run(rt)
-	require.ErrorContains(t, err, "no plain binary")
-	assert.Equal(t, runtime.ExitUsage, runtime.ExitCodeOf(err))
+	success, failed := "success", "failure"
+	tests := []struct {
+		name     string
+		prebuilt string
+		triple   string
+		outcome  *string
+		want     string
+		wantErr  string
+	}{
+		{
+			name: "one triple", triple: x86,
+			want: "::warning title=PGO::" + x86 + ": no plain binary \"app\" under --prebuilt ",
+		},
+		{name: "no triple at all", want: "::warning title=PGO::no plain binary \"app\" under --prebuilt "},
+		{name: "required outcome succeeded", triple: x86, outcome: &success, wantErr: "no plain binary"},
+		{name: "required outcome succeeded and no triple", outcome: &success, wantErr: "no plain binary"},
+		{name: "required outcome failed", triple: x86, outcome: &failed, want: "the PLAIN build ships"},
+		{name: "wrong path", prebuilt: "nothing-here", triple: x86, wantErr: "--prebuilt"},
+		{name: "wrong path without a triple", prebuilt: "nothing-here", wantErr: "--prebuilt"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			rt, stdout, _ := makeRT("")
+			err := (&rust.AdoptCmd{
+				Optimised: dir, Prebuilt: filepath.Join(dir, tc.prebuilt), Name: "app", Triple: tc.triple,
+				RequireOutcome: tc.outcome,
+			}).Run(rt)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Equal(t, runtime.ExitUsage, runtime.ExitCodeOf(err))
+				assert.False(t, strings.HasSuffix(err.Error(), "for "), err.Error())
+				return
+			}
+			require.NoError(t, err)
+			assert.Contains(t, stdout.String(), tc.want)
+		})
+	}
 }
 
 func TestProfileAndBuildForTheHost(t *testing.T) {

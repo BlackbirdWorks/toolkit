@@ -1,6 +1,10 @@
 // Package proc starts child processes under one rule. Each child gets its own process group. When the
 // context is cancelled the group is interrupted; if it is still there after a bounded wait it is
 // terminated and then killed. A second signal to this process (see NotifyContext) ends the wait at once.
+//
+// A child whose stdin is a terminal stays in this process's group, so that it can read the terminal. The
+// terminal's signals then reach it directly and are not sent again; any other cancellation signals the
+// child alone, not what it started.
 package proc
 
 import (
@@ -11,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -23,20 +28,34 @@ const (
 
 type forceKey struct{}
 
+// signalled is the cause of a context cancelled by a signal to this process.
+type signalled struct{ sig os.Signal }
+
+func (s signalled) Error() string { return "signal: " + s.sig.String() }
+
+// fromTerminal reports whether ctx was cancelled by a signal that a terminal sends to its whole group.
+func fromTerminal(ctx context.Context) bool {
+	var s signalled
+	if !errors.As(context.Cause(ctx), &s) {
+		return false
+	}
+	return s.sig == os.Interrupt || s.sig == syscall.SIGQUIT || s.sig == syscall.SIGHUP
+}
+
 // NotifyContext returns a context cancelled by the first signal on signals. A second signal stops every
 // running child at once. After the second one, restore is called, so that a third signal can end the
 // process. The returned stop releases the watcher.
 func NotifyContext(
 	parent context.Context, signals <-chan os.Signal, restore func(),
 ) (context.Context, context.CancelFunc) {
-	force, forceCancel := context.WithCancel(context.Background())
-	ctx, cancel := context.WithCancel(context.WithValue(parent, forceKey{}, force))
+	force, forceCancel := context.WithCancelCause(context.Background())
+	ctx, cancel := context.WithCancelCause(context.WithValue(parent, forceKey{}, force))
 	done := make(chan struct{})
 	go func() {
-		for _, act := range []context.CancelFunc{cancel, forceCancel} {
+		for _, act := range []context.CancelCauseFunc{cancel, forceCancel} {
 			select {
-			case <-signals:
-				act()
+			case sig := <-signals:
+				act(signalled{sig})
 			case <-done:
 				return
 			}
@@ -46,7 +65,7 @@ func NotifyContext(
 	var once sync.Once
 	return ctx, func() {
 		once.Do(func() { close(done) })
-		cancel()
+		cancel(nil)
 	}
 }
 
@@ -63,6 +82,8 @@ type Cmd struct {
 	Reap bool
 
 	ctx context.Context
+	// shared is true when the child is in this process's group (its stdin is a terminal).
+	shared bool
 }
 
 // Command is exec.CommandContext under the rule of this package.
@@ -79,6 +100,10 @@ func (c *Cmd) Run() error {
 	if stop <= 0 {
 		stop = DefaultStopTimeout
 	}
+	if isTerminal(c.Stdin) {
+		c.shared = true
+		shareGroup(c.ctx, c.Cmd)
+	}
 	// exec's own kill of the direct child must come after ours of the group
 	c.WaitDelay = stop + 2*termGrace
 	if err := c.Start(); err != nil {
@@ -94,7 +119,8 @@ func (c *Cmd) Run() error {
 	err := c.Wait()
 	close(done)
 	watcher.Wait()
-	if c.Reap || c.ctx.Err() != nil {
+	// a shared group is this process's own: it is never killed as a whole
+	if !c.shared && (c.Reap || c.ctx.Err() != nil) {
 		kill(c.Cmd)
 	}
 	if errors.Is(err, exec.ErrWaitDelay) && c.ProcessState.Success() {
@@ -110,26 +136,50 @@ func (c *Cmd) escalate(done <-chan struct{}, stop time.Duration) {
 		return
 	case <-c.ctx.Done():
 	}
-	var force <-chan struct{}
-	if f, ok := c.ctx.Value(forceKey{}).(context.Context); ok {
-		force = f.Done()
+	force, ok := c.ctx.Value(forceKey{}).(context.Context)
+	if !ok {
+		force = context.Background()
 	}
 	select {
 	case <-done:
 		return
-	case <-force:
+	case <-force.Done():
 		if !c.Relay {
-			kill(c.Cmd)
+			c.kill()
 			return
+		}
+		// a child in this group got the terminal's signal itself: give it the grace to act on it
+		if c.shared && fromTerminal(force) {
+			select {
+			case <-done:
+				return
+			case <-time.After(termGrace):
+			}
 		}
 	case <-time.After(stop):
 	}
-	terminate(c.Cmd)
+	c.terminate()
 	select {
 	case <-done:
 	case <-time.After(termGrace):
-		kill(c.Cmd)
+		c.kill()
 	}
+}
+
+func (c *Cmd) terminate() {
+	if c.shared {
+		_ = c.Process.Signal(syscall.SIGTERM)
+		return
+	}
+	terminate(c.Cmd)
+}
+
+func (c *Cmd) kill() {
+	if c.shared {
+		_ = c.Process.Kill()
+		return
+	}
+	kill(c.Cmd)
 }
 
 // Output runs the command and returns its stdout.

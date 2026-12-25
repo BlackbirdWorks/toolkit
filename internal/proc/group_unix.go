@@ -3,6 +3,7 @@
 package proc
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -13,6 +14,18 @@ import (
 func ownGroup(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return signalGroup(cmd, syscall.SIGINT) }
+}
+
+// shareGroup leaves cmd in this process's group. A signal from the terminal reaches it by itself; another
+// cancellation interrupts the child.
+func shareGroup(ctx context.Context, cmd *exec.Cmd) {
+	cmd.SysProcAttr = nil
+	cmd.Cancel = func() error {
+		if fromTerminal(ctx) {
+			return nil
+		}
+		return cmd.Process.Signal(syscall.SIGINT)
+	}
 }
 
 func terminate(cmd *exec.Cmd) { _ = signalGroup(cmd, syscall.SIGTERM) }

@@ -2,10 +2,15 @@
 
 package proc
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+)
 
 // There are no process groups here: cancellation kills the command itself.
 func ownGroup(*exec.Cmd) {}
+
+func shareGroup(context.Context, *exec.Cmd) {}
 
 func terminate(*exec.Cmd) {}
 

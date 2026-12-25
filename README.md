@@ -186,7 +186,16 @@ On cancellation the workload's process group gets an interrupt, then is killed a
 
 `ship` optimises the native target (instrument, train, merge, build, adopt) and then the cross target from `--cross-raw-dir`. A target that fails keeps its plain binary and warns; the native binary is adopted only if `--native-target` is this machine, so that it has run here. Wrong flags (no plain binary at `--prebuilt/<triple>/<binary>`, an unreadable workload file) exit 2. The cross-built binary and its plain copy (`<binary>-plain`) go to `--unchecked/<triple>/` for `check` on a machine of that architecture; adopt it with `adopt --require-outcome`.
 
-Every command toolkit starts has its own process group. On SIGINT or SIGTERM the group is interrupted; if it is still running after `--stop-timeout` (90s; `step soft`, `pgo` and their workloads take the flag) it is terminated and then killed. A second signal ends the wait.
+Every command toolkit starts has its own process group. On SIGINT, SIGTERM, SIGQUIT or SIGHUP (unless SIGHUP was ignored at the start, as under `nohup`) the group is interrupted; if it is still running after `--stop-timeout` (90s; `step soft`, `pgo` and their workloads take the flag) it is terminated and then killed. A second signal ends the wait. An uncatchable kill (SIGKILL) of toolkit leaves behind children that ignore the interrupt, or never get one.
+
+One exception: when stdin is a terminal, the command of `step soft` or `retry` stays in toolkit's group so that it can read the terminal. Keyboard signals then reach it directly; any other stop signal reaches the command itself, not what it started.
+
+Behaviour that differs from earlier releases:
+
+- A single stop signal lets a command that ignores the interrupt run for up to `--stop-timeout`; before, it was killed at once.
+- A cancelled command that exits 0 makes toolkit exit 1 (`context canceled`); before, the exit code was 137.
+- Output held open by a background process is closed after `--stop-timeout` plus 2 seconds, also without a cancellation, and the command succeeds.
+- `rust pgo adopt` exits 2 when `--prebuilt` is not a directory, or when `--require-outcome success` is given and there is no plain binary. Without `--require-outcome` a missing plain binary is a warning.
 
 ### Split GoReleaser Build and Publish (Prebuilt Binaries)
 

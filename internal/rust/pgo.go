@@ -305,8 +305,15 @@ type AdoptCmd struct {
 }
 
 // Run adopts optimised binaries where present/approved and warns loudly for every plain binary shipped.
-// Never returns an error when falling back to a plain binary.
+// Falling back to a plain binary is never an error, and without --require-outcome neither is a missing
+// plain binary (the step that should have made it may have failed softly): it warns. An error is a
+// --prebuilt that is no directory or, after a successful --require-outcome, no plain binary at all (both
+// are usage errors).
 func (c *AdoptCmd) Run(rt *runtime.Runtime) error {
+	if info, err := os.Stat(c.Prebuilt); err != nil || !info.IsDir() {
+		return usageError("--prebuilt %s is not a directory", c.Prebuilt)
+	}
+
 	var triples []string
 	if c.Triple != "" {
 		triples = []string{c.Triple}
@@ -336,13 +343,25 @@ func (c *AdoptCmd) Run(rt *runtime.Runtime) error {
 		}
 	}
 
-	// a wrong --prebuilt, --name or --triple must not pass as "nothing to adopt"
 	if !slices.ContainsFunc(triples, func(triple string) bool {
 		_, err := os.Stat(filepath.Join(c.Prebuilt, triple, c.Name))
 		return err == nil
 	}) {
-		return usageError(
-			"no plain binary %q under --prebuilt %s for %s", c.Name, c.Prebuilt, strings.Join(triples, ", "))
+		missing := fmt.Sprintf("no plain binary %q under --prebuilt %s", c.Name, c.Prebuilt)
+		// with a required outcome the caller says the steps before worked, so the flags are wrong
+		if c.RequireOutcome != nil {
+			if len(triples) > 0 {
+				missing += " for " + strings.Join(triples, ", ")
+			}
+			return usageError("%s", missing)
+		}
+		if len(triples) == 0 {
+			warnPGO(rt, missing+", nothing to replace")
+		}
+		for _, triple := range triples {
+			warnPGO(rt, triple+": "+missing+", nothing to replace")
+		}
+		return nil
 	}
 
 	for _, triple := range triples {
