@@ -50,6 +50,11 @@ func (c *PrebuiltEnvCmd) Run(rt *runtime.Runtime) error {
 		return fmt.Errorf("commit time of HEAD: %q is not a time", epoch)
 	}
 
+	// the link is replaced below: a target that is, or goes through, the old link would then point at itself
+	if target, err = filepath.EvalSymlinks(target); err != nil {
+		return fmt.Errorf("resolve the toolkit binary: %w", err)
+	}
+
 	// an existing link is replaced, so the command can run twice; any other file stays
 	switch info, statErr := os.Lstat(link); {
 	case errors.Is(statErr, fs.ErrNotExist):

@@ -182,9 +182,9 @@ run: [python3, bench/train.py, "{work}", "{binary}", "{target_dir}/release/loadg
 rows: req/s
 ```
 
-On cancellation the workload's process group gets an interrupt, then is killed after `--stop-timeout`.
+On cancellation the workload's process group gets an interrupt, then is killed after `--stop-timeout`. Windows has no process groups here: only the command itself is killed, at once, and what it started (such as a server) keeps running.
 
-`ship` optimises the native target (instrument, train, merge, build, adopt) and then the cross target from `--cross-raw-dir`. A target that fails keeps its plain binary and warns; the native binary is adopted only if `--native-target` is this machine, so that it has run here. Wrong flags (no plain binary at `--prebuilt/<triple>/<binary>`, an unreadable workload file) exit 2. The cross-built binary and its plain copy (`<binary>-plain`) go to `--unchecked/<triple>/` for `check` on a machine of that architecture; adopt it with `adopt --require-outcome`.
+`ship` optimises the native target (instrument, train, merge, build, adopt) and then the cross target from `--cross-raw-dir`. A target that fails keeps its plain binary and warns; the native binary is adopted only if `--native-target` is this machine, so that it has run here. Wrong flags (no plain binary at `--prebuilt/<triple>/<binary>`, an unreadable workload file) exit 2. The cross-built binary and its plain copy (`<binary>-plain`) go to `--unchecked/<triple>/` (both are removed first, so an earlier run's are never left; `--unchecked` must not be `--prebuilt`) for `check` on a machine of that architecture; adopt it with `adopt --require-outcome`.
 
 Every command toolkit starts has its own process group. On SIGINT, SIGTERM, SIGQUIT or SIGHUP (unless SIGHUP was ignored at the start, as under `nohup`) the group is interrupted; if it is still running after `--stop-timeout` (90s; `step soft`, `pgo` and their workloads take the flag) it is terminated and then killed. A second signal ends the wait. An uncatchable kill (SIGKILL) of toolkit leaves behind children that ignore the interrupt, or never get one.
 

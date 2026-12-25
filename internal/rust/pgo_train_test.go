@@ -62,12 +62,18 @@ func TestTrainAndCheck(t *testing.T) {
 	tests := []struct {
 		name    string
 		binary  string
+		stale   bool // a profile of an earlier run is in --raw-dir
 		check   bool
 		want    string
 		wantErr string
 	}{
 		{name: "train writes a profile", binary: "instrumented", want: "profile gathered on " + x86},
 		{name: "train without a profile fails", binary: "silent", wantErr: "wrote no profile"},
+		{name: "train ignores an earlier profile", binary: "silent", stale: true, wantErr: "wrote no profile"},
+		{
+			name: "train adds to earlier profiles", binary: "instrumented", stale: true,
+			want: "profile gathered on " + x86,
+		},
 		{name: "train fails with the workload", binary: "broken", wantErr: "workload failed"},
 		{name: "check passes", binary: "optimised", check: true, want: "answered the training workload"},
 		{name: "check fails with the workload", binary: "broken", check: true, wantErr: "workload failed"},
@@ -78,6 +84,9 @@ func TestTrainAndCheck(t *testing.T) {
 			dir := t.TempDir()
 			bin := writeFile(t, filepath.Join(dir, "bin"), tc.binary)
 			raw := filepath.Join(dir, "raw")
+			if tc.stale {
+				writeFile(t, filepath.Join(raw, "old.profraw"), "old")
+			}
 			rt, stdout, _ := makeRT("")
 			var err error
 			if tc.check {
@@ -96,6 +105,12 @@ func TestTrainAndCheck(t *testing.T) {
 			require.NoError(t, err)
 			assert.Contains(t, stdout.String(), tc.want)
 			assert.Contains(t, stdout.String(), "(hello)")
+			if !tc.check {
+				assert.Equal(t, "raw\n", readFile(t, filepath.Join(raw, "1.profraw")))
+			}
+			if tc.stale {
+				assert.Equal(t, "old", readFile(t, filepath.Join(raw, "old.profraw")))
+			}
 		})
 	}
 }
@@ -216,6 +231,7 @@ func TestShip(t *testing.T) {
 		name          string
 		markers       []string
 		noCrossRaw    bool
+		earlier       bool // an earlier run left its cross candidate in --unchecked
 		wantNative    string
 		wantUnchecked string
 		want          []string
@@ -249,6 +265,18 @@ func TestShip(t *testing.T) {
 			name: "no cross profile", noCrossRaw: true, wantNative: "optimised-" + x86 + "\n",
 			want: []string{arm + ": no profile from the runner of that architecture"},
 		},
+		{
+			name: "earlier candidate, no cross profile", noCrossRaw: true, earlier: true,
+			wantNative: "optimised-" + x86 + "\n",
+		},
+		{
+			name: "earlier candidate, cross build fails", markers: []string{"fail-optimised-" + arm}, earlier: true,
+			wantNative: "optimised-" + x86 + "\n",
+		},
+		{
+			name: "earlier candidate is replaced", earlier: true,
+			wantNative: "optimised-" + x86 + "\n", wantUnchecked: "optimised-" + arm + "\n",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,6 +292,10 @@ func TestShip(t *testing.T) {
 				writeFile(t, filepath.Join(dir, "arm-raw", "a.profraw"), "raw")
 			}
 			unchecked, aside := filepath.Join(dir, "unchecked"), filepath.Join(dir, "aside")
+			if tc.earlier {
+				writeFile(t, filepath.Join(unchecked, arm, "app"), "earlier")
+				writeFile(t, filepath.Join(unchecked, arm, "app-plain"), "earlier")
+			}
 			rt, stdout, _ := makeRT("")
 			err := (&rust.ShipCmd{
 				CrossRawDir: filepath.Join(dir, "arm-raw"), Prebuilt: pre, Unchecked: unchecked, Aside: aside,
@@ -276,9 +308,11 @@ func TestShip(t *testing.T) {
 			assert.Equal(t, tc.wantNative, readFile(t, filepath.Join(pre, x86, "app")))
 			assert.Equal(t, plain, readFile(t, filepath.Join(pre, arm, "app")))
 			assert.Equal(t, tc.wantUnchecked, readFile(t, filepath.Join(unchecked, arm, "app")))
+			wantUncheckedPlain := ""
 			if tc.wantUnchecked != "" {
-				assert.Equal(t, plain, readFile(t, filepath.Join(unchecked, arm, "app-plain")))
+				wantUncheckedPlain = plain
 			}
+			assert.Equal(t, wantUncheckedPlain, readFile(t, filepath.Join(unchecked, arm, "app-plain")))
 			if tc.wantNative != plain {
 				assert.Equal(t, plain, readFile(t, filepath.Join(aside, x86, "app-plain")))
 			}

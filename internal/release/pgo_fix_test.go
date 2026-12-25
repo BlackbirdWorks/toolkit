@@ -100,7 +100,9 @@ func TestPrebuiltEnvLinksTheBinaryOnPath(t *testing.T) {
 		return "", false
 	}
 	require.NoError(t, (&release.PrebuiltEnvCmd{Dir: dir}).Run(rt))
-	assert.Contains(t, stdout.String(), filepath.Join(dir, "toolkit-import-binary")+" -> "+bin+"\n")
+	resolved, err := filepath.EvalSymlinks(self)
+	require.NoError(t, err)
+	assert.Contains(t, stdout.String(), filepath.Join(dir, "toolkit-import-binary")+" -> "+resolved+"\n")
 }
 
 func TestPrebuiltEnvErrors(t *testing.T) {
@@ -123,9 +125,16 @@ func TestPrebuiltEnvErrors(t *testing.T) {
 			wantErr: "commit time of HEAD",
 		},
 		{
-			name: "no directory for the link",
-			setup: func(_ *testing.T, dir string) release.PrebuiltEnvCmd {
-				return release.PrebuiltEnvCmd{Dir: dir, Toolkit: filepath.Join(dir, "none", "toolkit")}
+			name: "directory of the link is read-only",
+			setup: func(t *testing.T, dir string) release.PrebuiltEnvCmd {
+				t.Helper()
+				locked := filepath.Join(dir, "locked")
+				require.NoError(t, os.Mkdir(locked, 0o755))
+				bin := filepath.Join(locked, "toolkit")
+				require.NoError(t, os.WriteFile(bin, nil, 0o755))
+				require.NoError(t, os.Chmod(locked, 0o555))
+				t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+				return release.PrebuiltEnvCmd{Dir: dir, Toolkit: bin}
 			},
 			wantErr: "link toolkit-import-binary",
 		},
@@ -141,8 +150,11 @@ func TestPrebuiltEnvErrors(t *testing.T) {
 		},
 		{
 			name: "environment file cannot be written",
-			setup: func(_ *testing.T, dir string) release.PrebuiltEnvCmd {
-				return release.PrebuiltEnvCmd{Dir: dir, Toolkit: filepath.Join(dir, "toolkit")}
+			setup: func(t *testing.T, dir string) release.PrebuiltEnvCmd {
+				t.Helper()
+				bin := filepath.Join(dir, "toolkit")
+				require.NoError(t, os.WriteFile(bin, nil, 0o755))
+				return release.PrebuiltEnvCmd{Dir: dir, Toolkit: bin}
 			},
 			envFile: "/nonexistent/env",
 			wantErr: "/nonexistent/env",

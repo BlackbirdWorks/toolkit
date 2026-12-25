@@ -35,33 +35,45 @@ func TestPrebuiltEnv(t *testing.T) {
 	tests := []struct {
 		name     string
 		existing string // "", "link" or "file" at the link path
+		toolkit  string // --toolkit, "toolkit" (the binary), "toolkit-import-binary" or "alias" to that
 		wantErr  string
 	}{
-		{name: "creates the link"},
-		{name: "replaces a link", existing: "link"},
-		{name: "keeps a regular file", existing: "file", wantErr: "is not a link"},
+		{name: "creates the link", toolkit: "toolkit"},
+		{name: "replaces a link", toolkit: "toolkit", existing: "link"},
+		{name: "keeps a regular file", toolkit: "toolkit", existing: "file", wantErr: "is not a link"},
+		{name: "toolkit is the link itself", toolkit: "toolkit-import-binary", existing: "link"},
+		{name: "toolkit is an alias of the link", toolkit: "alias", existing: "link"},
+		{name: "toolkit does not exist", toolkit: "missing", existing: "link", wantErr: "resolve the toolkit binary"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
 			commitAt(t, dir, "@1700000000 +0000")
 			bin := filepath.Join(dir, "toolkit")
 			link := filepath.Join(dir, "toolkit-import-binary")
+			require.NoError(t, os.WriteFile(bin, nil, 0o755))
+			require.NoError(t, os.Symlink(link, filepath.Join(dir, "alias")))
 			switch tc.existing {
 			case "link":
-				require.NoError(t, os.Symlink("elsewhere", link))
+				require.NoError(t, os.Symlink(bin, link))
 			case "file":
 				require.NoError(t, os.WriteFile(link, nil, 0o644))
 			}
 			env := filepath.Join(dir, "env")
 			var stdout bytes.Buffer
-			err := (&release.PrebuiltEnvCmd{Dir: dir, Toolkit: bin}).Run(&runtime.Runtime{
+			err = (&release.PrebuiltEnvCmd{Dir: dir, Toolkit: filepath.Join(dir, tc.toolkit)}).Run(&runtime.Runtime{
 				Ctx: context.Background(), Stdout: &stdout, Stderr: &stdout,
 				LookupEnv: func(k string) (string, bool) { return env, k == "GITHUB_ENV" },
 			})
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
+				if tc.existing == "link" {
+					kept, readErr := os.Readlink(link)
+					require.NoError(t, readErr)
+					assert.Equal(t, bin, kept)
+				}
 				return
 			}
 			require.NoError(t, err)

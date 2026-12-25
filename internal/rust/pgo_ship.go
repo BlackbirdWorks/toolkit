@@ -74,6 +74,11 @@ func (c *ShipCmd) Run(rt *runtime.Runtime) error {
 		return usageError("%w", loadErr)
 	}
 
+	// an earlier run's cross candidate must not pass for this run's
+	if err = dropCandidate(prebuilt, unchecked, cross, name); err != nil {
+		return err
+	}
+
 	// native
 	nativeOut := filepath.Join(work, native, name)
 	nativeData := filepath.Join(work, "native.profdata")
@@ -142,6 +147,24 @@ func (c *ShipCmd) Run(rt *runtime.Runtime) error {
 		}
 	}
 	return rt.Ctx.Err()
+}
+
+// dropCandidate removes the binaries an earlier run left in unchecked for the cross target.
+func dropCandidate(prebuilt, unchecked, cross, name string) error {
+	// the same directory holds the plain binaries that ship
+	a, aErr := os.Stat(prebuilt)
+	b, bErr := os.Stat(unchecked)
+	if aErr == nil && bErr == nil && os.SameFile(a, b) {
+		return usageError("--unchecked is --prebuilt: the candidate needs a directory of its own")
+	}
+	dst := filepath.Join(unchecked, cross, name)
+	for _, p := range []string{dst, dst + "-plain"} {
+		// a failed removal matters only if a binary is left to be taken for this run's
+		if err := os.Remove(p); err != nil && nonEmptyFile(p) != "" {
+			return fmt.Errorf("remove the earlier candidate: %w", err)
+		}
+	}
+	return nil
 }
 
 func (c *ShipCmd) build(target, name, profile, out string) *BuildCmd {

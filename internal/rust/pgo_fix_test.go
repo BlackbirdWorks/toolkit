@@ -63,6 +63,11 @@ func TestShipUsageErrors(t *testing.T) {
 			change:  func(c *rust.ShipCmd) { c.Workload += ".nothing" },
 			wantErr: "read workload",
 		},
+		{
+			name:    "unchecked is the prebuilt directory",
+			change:  func(c *rust.ShipCmd) { c.Unchecked = c.Prebuilt },
+			wantErr: "--unchecked is --prebuilt",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -73,6 +78,30 @@ func TestShipUsageErrors(t *testing.T) {
 			err := cmd.Run(rt)
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.Equal(t, runtime.ExitUsage, runtime.ExitCodeOf(err))
+		})
+	}
+}
+
+func TestShipEarlierCandidateStays(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		file string
+	}{
+		{name: "optimised", file: "app"},
+		{name: "plain copy", file: "app-plain"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := shipCmd(t, t.TempDir())
+			locked := filepath.Join(cmd.Unchecked, arm)
+			writeFile(t, filepath.Join(locked, tc.file), "earlier")
+			require.NoError(t, os.Chmod(locked, 0o555))
+			t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+			rt, _, _ := makeRT("")
+			require.ErrorContains(t, cmd.Run(rt), "remove the earlier candidate")
 		})
 	}
 }

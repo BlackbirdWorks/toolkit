@@ -43,20 +43,32 @@ func (c *TrainCmd) Run(rt *runtime.Runtime) error {
 	if err = os.MkdirAll(raw, 0o750); err != nil {
 		return err
 	}
+	// a directory of this run's own: profiles already in --raw-dir say nothing about this run
+	fresh, err := os.MkdirTemp(raw, "run-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(fresh) }()
 	err = workloadRun{
 		file: c.Workload, binary: binary, dir: c.Dir, targetDir: c.TargetDir, stopTimeout: c.StopTimeout,
-		env: map[string]string{"LLVM_PROFILE_FILE": filepath.Join(raw, "%m-%p.profraw")},
+		env: map[string]string{"LLVM_PROFILE_FILE": filepath.Join(fresh, "%m-%p.profraw")},
 		out: rt.Stdout, errOut: rt.Stderr,
 	}.run(rt)
 	if err != nil {
 		return err
 	}
-	written, err := filepath.Glob(filepath.Join(raw, "*.profraw"))
+	written, err := filepath.Glob(filepath.Join(fresh, "*.profraw"))
 	if err != nil {
 		return err
 	}
 	if len(written) == 0 {
 		return errors.New("the instrumented binary wrote no profile")
+	}
+	// merge reads --raw-dir itself
+	for _, p := range written {
+		if err = os.Rename(p, filepath.Join(raw, filepath.Base(p))); err != nil {
+			return err
+		}
 	}
 	notePGO(rt, "profile gathered on "+host)
 	return nil
