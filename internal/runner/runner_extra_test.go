@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/blackbirdworks/toolkit/internal/runner"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func TestSwapCmd_ExtraPaths(t *testing.T) {
@@ -28,7 +29,7 @@ func TestSwapCmd_ExtraPaths(t *testing.T) {
 			dir := t.TempDir()
 			fakeSudo := filepath.Join(dir, "sudo")
 			script := "#!/usr/bin/env bash\nif [[ \"$2\" == \"" + tc.failCmd + "\" ]]; then exit 1; fi\nexit 0\n"
-			require.NoError(t, os.WriteFile(fakeSudo, []byte(script), 0o755))
+			testhelpers.WriteExec(t, fakeSudo, script)
 			swaps := filepath.Join(dir, "swaps")
 			require.NoError(t, os.WriteFile(swaps, []byte("header\n"), 0o600))
 			rt, _ := makeRT("")
@@ -93,7 +94,7 @@ func TestFreeDiskCmd_AllFlags(t *testing.T) {
 		dir := t.TempDir()
 		logFile := filepath.Join(dir, "calls.log")
 		fakeBin := filepath.Join(dir, "fake")
-		require.NoError(t, os.WriteFile(fakeBin, []byte("#!/usr/bin/env bash\necho \"$*\" >> "+logFile+"\nexit 0\n"), 0o755))
+		testhelpers.WriteExec(t, fakeBin, "#!/usr/bin/env bash\necho \"$*\" >> "+logFile+"\nexit 0\n")
 
 		rt, stdout := makeRT("")
 		err := (&runner.FreeDiskCmd{

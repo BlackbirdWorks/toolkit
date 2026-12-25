@@ -12,6 +12,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/check"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func makeCheckRT(stdin string) (*runtime.Runtime, *bytes.Buffer, *bytes.Buffer) {
@@ -83,9 +84,9 @@ func TestActionPinsAndSBOM_ExtraPaths(t *testing.T) {
 		failDocker := filepath.Join(dir, "fail-docker")
 		badJSONDocker := filepath.Join(dir, "bad-docker")
 		missingPlatDocker := filepath.Join(dir, "miss-docker")
-		require.NoError(t, os.WriteFile(failDocker, []byte("#!/usr/bin/env bash\nexit 1\n"), 0o755))
-		require.NoError(t, os.WriteFile(badJSONDocker, []byte("#!/usr/bin/env bash\necho '{bad'\n"), 0o755))
-		require.NoError(t, os.WriteFile(missingPlatDocker, []byte("#!/usr/bin/env bash\necho '{}'\n"), 0o755))
+		testhelpers.WriteExec(t, failDocker, "#!/usr/bin/env bash\nexit 1\n")
+		testhelpers.WriteExec(t, badJSONDocker, "#!/usr/bin/env bash\necho '{bad'\n")
+		testhelpers.WriteExec(t, missingPlatDocker, "#!/usr/bin/env bash\necho '{}'\n")
 
 		rt2, _, stderr2 := makeCheckRT("")
 		require.Error(t, (&check.SBOMCmd{Image: "ghcr.io/o/a:1", Require: []string{"tokio"}, Docker: failDocker}).Run(rt2))

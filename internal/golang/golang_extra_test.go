@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/blackbirdworks/toolkit/internal/golang"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func TestGoWrappers_ExtraPaths(t *testing.T) {
@@ -37,7 +38,7 @@ func TestGoWrappers_ExtraPaths(t *testing.T) {
 	}).Run(rt))
 
 	failGo := filepath.Join(dir, "fail-go")
-	require.NoError(t, os.WriteFile(failGo, []byte("#!/usr/bin/env bash\nexit 1\n"), 0o755))
+	testhelpers.WriteExec(t, failGo, "#!/usr/bin/env bash\nexit 1\n")
 	require.Error(t, (&golang.ValidateCmd{
 		Profile: filepath.Join(dir, "missing.pgo"),
 		GoCmd:   failGo,

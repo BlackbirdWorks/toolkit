@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -76,7 +76,7 @@ func (c *PullCmd) Run(rt *runtime.Runtime) error {
 
 			ok := false
 			for attempt := 1; attempt <= max(1, c.Attempts); attempt++ {
-				cmd := exec.CommandContext(rt.Ctx, c.Docker, "pull", "-q", image)
+				cmd := proc.Command(rt.Ctx, c.Docker, "pull", "-q", image)
 				if err := cmd.Run(); err == nil {
 					ok = true
 					break
@@ -249,7 +249,7 @@ func (c *VerifyImageCmd) Run(rt *runtime.Runtime) error {
 			gha.ErrorAnnotation(rt.Stderr, "", runtime.RedactToolPath(err))
 			return &runtime.ExitError{Code: runtime.ExitFailure, Err: err, Printed: true}
 		}
-		cmd := exec.CommandContext(rt.Ctx, c.Docker, "run", "--rm", "--platform", plat, pref, "--version")
+		cmd := proc.Command(rt.Ctx, c.Docker, "run", "--rm", "--platform", plat, pref, "--version")
 		out, err := cmd.Output()
 		if err != nil {
 			msg := fmt.Sprintf("the image %s does not run on %s: %s", pref, plat, runtime.RedactToolPath(err))
@@ -332,7 +332,7 @@ func (c *VerifyArchivesCmd) Run(rt *runtime.Runtime) error {
 		if err != nil {
 			return failArchive(rt, runtime.RedactToolPath(err))
 		}
-		cmd := exec.CommandContext(
+		cmd := proc.Command(
 			rt.Ctx,
 			c.Docker, "run", "--rm",
 			"--platform", platform,
@@ -359,7 +359,7 @@ func (c *VerifyArchivesCmd) Run(rt *runtime.Runtime) error {
 }
 
 func inspectIndexRaw(rt *runtime.Runtime, dockerBin, ref string) ([]byte, error) {
-	cmd := exec.CommandContext(rt.Ctx, dockerBin, "buildx", "imagetools", "inspect", ref, "--raw")
+	cmd := proc.Command(rt.Ctx, dockerBin, "buildx", "imagetools", "inspect", ref, "--raw")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("cannot read the index of %s: %w", ref, err)

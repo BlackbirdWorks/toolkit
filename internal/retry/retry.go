@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -18,6 +19,14 @@ type Cmd struct {
 	Pause    time.Duration `default:"5s" env:"RETRY_PAUSE" help:"Base pause between attempts." name:"pause"`
 	Backoff  string        `default:"linear" enum:"linear,fixed,exponential" help:"Backoff strategy: linear, fixed, or exponential." name:"backoff"`
 	Command  []string      `arg:"" help:"Command and arguments to execute (use -- before flags)." passthrough:"partial"`
+}
+
+// Help is the detailed help of the command.
+func (Cmd) Help() string {
+	return "When stdin is a terminal the command stays in toolkit's process group, so that it can read the " +
+		"terminal. Otherwise it has a group of its own, which SIGINT, SIGTERM, SIGHUP and SIGQUIT to " +
+		"toolkit stop. An uncatchable kill (SIGKILL) of toolkit leaves behind children that ignore the " +
+		"interrupt: toolkit cannot stop them any more."
 }
 
 // Run executes the command with retries and preserves the last exit code.
@@ -36,7 +45,8 @@ func (c *Cmd) Run(rt *runtime.Runtime) error {
 	lastCode := runtime.ExitFailure
 	var lastErr error
 	for attempt := 1; attempt <= c.Attempts; attempt++ {
-		cmd := exec.CommandContext(rt.Ctx, cmdArgs[0], cmdArgs[1:]...)
+		cmd := proc.Command(rt.Ctx, cmdArgs[0], cmdArgs[1:]...)
+		cmd.Relay = true
 		cmd.Stdin = rt.Stdin
 		cmd.Stdout = rt.Stdout
 		cmd.Stderr = rt.Stderr

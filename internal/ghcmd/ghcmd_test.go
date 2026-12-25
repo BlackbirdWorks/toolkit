@@ -16,6 +16,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/ghcmd"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func makeRT(envPath string) (*runtime.Runtime, *bytes.Buffer) {
@@ -50,28 +51,28 @@ func TestPRCommentCmd(t *testing.T) {
 			name: "creates comment when none matches",
 			setup: func(_ *testing.T, _ string, _ *string, lastBody, methodHit *string) (ghcmd.PRCommentCmd, http.HandlerFunc) {
 				return ghcmd.PRCommentCmd{
-						Repo:    "o/r",
-						PR:      7,
-						Marker:  "<!-- mark -->",
-						Body:    "first",
-						BotOnly: true,
-						Token:   "tok",
-					}, func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Set("Content-Type", "application/json")
-						switch r.Method + " " + r.URL.Path {
-						case "GET /repos/o/r/issues/7/comments":
-							_, _ = w.Write([]byte(`[]`))
-						case "POST /repos/o/r/issues/7/comments":
-							var p map[string]string
-							_ = json.NewDecoder(r.Body).Decode(&p)
-							*lastBody = p["body"]
-							*methodHit = "POST"
-							w.WriteHeader(http.StatusCreated)
-							_, _ = w.Write([]byte(`{"id":42}`))
-						default:
-							w.WriteHeader(http.StatusNotFound)
-						}
+					Repo:    "o/r",
+					PR:      7,
+					Marker:  "<!-- mark -->",
+					Body:    "first",
+					BotOnly: true,
+					Token:   "tok",
+				}, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.Method + " " + r.URL.Path {
+					case "GET /repos/o/r/issues/7/comments":
+						_, _ = w.Write([]byte(`[]`))
+					case "POST /repos/o/r/issues/7/comments":
+						var p map[string]string
+						_ = json.NewDecoder(r.Body).Decode(&p)
+						*lastBody = p["body"]
+						*methodHit = "POST"
+						w.WriteHeader(http.StatusCreated)
+						_, _ = w.Write([]byte(`{"id":42}`))
+					default:
+						w.WriteHeader(http.StatusNotFound)
 					}
+				}
 			},
 			wantMethod: "POST",
 			wantBody:   "<!-- mark -->\nfirst",
@@ -81,32 +82,33 @@ func TestPRCommentCmd(t *testing.T) {
 			name: "paginates and edits matching bot comment preserving existing marker prefix",
 			setup: func(_ *testing.T, _ string, srvURL, lastBody, methodHit *string) (ghcmd.PRCommentCmd, http.HandlerFunc) {
 				return ghcmd.PRCommentCmd{
-						Repo:    "o/r",
-						PR:      7,
-						Marker:  "<!-- mark -->",
-						Body:    "<!-- mark -->\nupdated",
-						BotOnly: true,
-						Token:   "tok",
-					}, func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Set("Content-Type", "application/json")
-						switch r.Method + " " + r.URL.Path {
-						case "GET /repos/o/r/issues/7/comments":
-							if r.URL.Query().Get("page") == "" || r.URL.Query().Get("page") == "1" {
-								w.Header().Set("Link", `<`+*srvURL+`/repos/o/r/issues/7/comments?page=2>; rel="next"`)
-								_, _ = w.Write([]byte(`[{"id":1,"body":"<!-- mark -->\nhuman","user":{"login":"alice"}}]`))
-								return
-							}
-							_, _ = w.Write([]byte(`[{"id":42,"body":"<!-- mark -->\nold","user":{"login":"github-actions[bot]"}}]`))
-						case "PATCH /repos/o/r/issues/comments/42":
-							var p map[string]string
-							_ = json.NewDecoder(r.Body).Decode(&p)
-							*lastBody = p["body"]
-							*methodHit = "PATCH"
-							_, _ = w.Write([]byte(`{"id":42}`))
-						default:
-							w.WriteHeader(http.StatusNotFound)
+					Repo:    "o/r",
+					PR:      7,
+					Marker:  "<!-- mark -->",
+					Body:    "<!-- mark -->\nupdated",
+					BotOnly: true,
+					Token:   "tok",
+				}, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.Method + " " + r.URL.Path {
+					case "GET /repos/o/r/issues/7/comments":
+						if r.URL.Query().Get("page") == "" || r.URL.Query().Get("page") == "1" {
+							w.Header().Set("Link", `<`+*srvURL+`/repos/o/r/issues/7/comments?page=2>; rel="next"`)
+							_, _ = w.Write([]byte(`[{"id":1,"body":"<!-- mark -->\nhuman","user":{"login":"alice"}}]`))
+							return
 						}
+						_, _ = w.Write([]byte(`[{"id":42,"body":"<!-- mark -->\nold",` +
+							`"user":{"login":"github-actions[bot]"}}]`))
+					case "PATCH /repos/o/r/issues/comments/42":
+						var p map[string]string
+						_ = json.NewDecoder(r.Body).Decode(&p)
+						*lastBody = p["body"]
+						*methodHit = "PATCH"
+						_, _ = w.Write([]byte(`{"id":42}`))
+					default:
+						w.WriteHeader(http.StatusNotFound)
 					}
+				}
 			},
 			wantMethod: "PATCH",
 			wantBody:   "<!-- mark -->\nupdated",
@@ -119,28 +121,28 @@ func TestPRCommentCmd(t *testing.T) {
 				bodyFile := filepath.Join(dir, "body.md")
 				require.NoError(t, os.WriteFile(bodyFile, []byte("abcdef"), 0o600))
 				return ghcmd.PRCommentCmd{
-						Repo:     "o/r",
-						PR:       3,
-						Marker:   "<!-- m -->",
-						BodyFile: bodyFile,
-						BotOnly:  true,
-						MaxLen:   3,
-					}, func(w http.ResponseWriter, r *http.Request) {
-						w.Header().Set("Content-Type", "application/json")
-						switch r.Method + " " + r.URL.Path {
-						case "GET /repos/o/r/issues/3/comments":
-							_, _ = w.Write([]byte(`[{"id":9,"body":"<!-- m -->\nuser","user":{"login":"alice"}}]`))
-						case "POST /repos/o/r/issues/3/comments":
-							var p map[string]string
-							_ = json.NewDecoder(r.Body).Decode(&p)
-							*lastBody = p["body"]
-							*methodHit = "POST"
-							w.WriteHeader(http.StatusCreated)
-							_, _ = w.Write([]byte(`{"id":10}`))
-						default:
-							w.WriteHeader(http.StatusNotFound)
-						}
+					Repo:     "o/r",
+					PR:       3,
+					Marker:   "<!-- m -->",
+					BodyFile: bodyFile,
+					BotOnly:  true,
+					MaxLen:   3,
+				}, func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					switch r.Method + " " + r.URL.Path {
+					case "GET /repos/o/r/issues/3/comments":
+						_, _ = w.Write([]byte(`[{"id":9,"body":"<!-- m -->\nuser","user":{"login":"alice"}}]`))
+					case "POST /repos/o/r/issues/3/comments":
+						var p map[string]string
+						_ = json.NewDecoder(r.Body).Decode(&p)
+						*lastBody = p["body"]
+						*methodHit = "POST"
+						w.WriteHeader(http.StatusCreated)
+						_, _ = w.Write([]byte(`{"id":10}`))
+					default:
+						w.WriteHeader(http.StatusNotFound)
 					}
+				}
 			},
 			wantMethod: "POST",
 			wantBody:   "<!-- m -->\nabc",
@@ -499,7 +501,7 @@ func TestSetupGoEnvCmd(t *testing.T) {
 			if tc.sudoScript != "" {
 				sudoBin = filepath.Join(dir, "fake-sudo")
 				script := "#!/usr/bin/env bash\nPREFER=" + prefer + "\n" + tc.sudoScript[len("#!/usr/bin/env bash\n"):]
-				require.NoError(t, os.WriteFile(sudoBin, []byte(script), 0o755))
+				testhelpers.WriteExec(t, sudoBin, script)
 			}
 			envFile := filepath.Join(dir, "github.env")
 			if tc.envIsDir {

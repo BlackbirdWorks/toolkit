@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -44,7 +45,7 @@ func FindModImpact(rt *runtime.Runtime, dir, base string) ([]string, error) {
 		return nil, err
 	}
 
-	diffCmd := exec.CommandContext(rt.Ctx, "git", "-C", root, "diff", "--quiet", base, "--", "go.mod")
+	diffCmd := proc.Command(rt.Ctx, "git", "-C", root, "diff", "--quiet", base, "--", "go.mod")
 	if err := diffCmd.Run(); err == nil {
 		return nil, nil
 	} else {
@@ -132,7 +133,7 @@ type goListPkg struct {
 }
 
 func findDirectImporters(rt *runtime.Runtime, root string, changedMods map[string]struct{}) ([]string, error) {
-	cmd := exec.CommandContext(rt.Ctx, "go", "list", "-e", "-json", "./...")
+	cmd := proc.Command(rt.Ctx, "go", "list", "-e", "-json", "./...")
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
@@ -191,7 +192,7 @@ func importsAnyChanged(pkg goListPkg, changedMods map[string]struct{}) bool {
 }
 
 func gitToplevel(rt *runtime.Runtime, dir string) (string, error) {
-	cmd := exec.CommandContext(rt.Ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
+	cmd := proc.Command(rt.Ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse --show-toplevel: %w", err)
@@ -200,6 +201,6 @@ func gitToplevel(rt *runtime.Runtime, dir string) (string, error) {
 }
 
 func gitShow(rt *runtime.Runtime, root, spec string) ([]byte, error) {
-	cmd := exec.CommandContext(rt.Ctx, "git", "-C", root, "show", spec)
+	cmd := proc.Command(rt.Ctx, "git", "-C", root, "show", spec)
 	return cmd.Output()
 }

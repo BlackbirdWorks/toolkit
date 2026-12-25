@@ -8,12 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -28,7 +32,21 @@ type Cmd struct {
 // SoftCmd runs a command that is allowed to fail and writes cause= to GITHUB_OUTPUT.
 type SoftCmd struct {
 	Title   string   `default:"PGO" help:"Warning annotation title to capture from output." name:"title"`
+	Log     string   `help:"Also write the command's stdout to this file (as with tee)." name:"log"`
 	Command []string `arg:"" help:"Command and arguments to execute (use -- before flags)." passthrough:"partial"`
+	// a toolkit command below has its own --stop-timeout for its own children
+	StopTimeout time.Duration `default:"90s" help:"Wait after an interrupt before terminating the command." name:"stop-timeout"`
+}
+
+// Help is the detailed help of the command.
+func (SoftCmd) Help() string {
+	return "When stdin is a terminal the command stays in toolkit's process group, so that it can read the " +
+		"terminal. SIGINT, SIGHUP and SIGQUIT are then taken to come from the terminal, which sends them to the " +
+		"command as well, so toolkit does not send them again: sent to toolkit alone (kill), they reach the " +
+		"command only as the terminate after the wait. Send SIGTERM, or a second signal, to stop at once. " +
+		"Otherwise it has a group of its own, which SIGINT, SIGTERM, SIGHUP and SIGQUIT to " +
+		"toolkit stop. An uncatchable kill (SIGKILL) of toolkit leaves behind children that ignore the " +
+		"interrupt: toolkit cannot stop them any more."
 }
 
 // Run executes the command, captures warning/error cause, and returns the command exit code.
@@ -47,11 +65,29 @@ func (c *SoftCmd) Run(rt *runtime.Runtime) error {
 
 	var buf bytes.Buffer
 	mw := io.MultiWriter(rt.Stdout, &buf)
-	cmd := exec.CommandContext(rt.Ctx, cmdArgs[0], cmdArgs[1:]...)
+	cmd := proc.Command(rt.Ctx, cmdArgs[0], cmdArgs[1:]...)
+	cmd.Relay, cmd.StopTimeout = true, c.StopTimeout
 	cmd.Stdin = rt.Stdin
 	cmd.Stdout = mw
 	cmd.Stderr = mw
+	var log *teeLog
+	if c.Log != "" {
+		// as with tee, a log that cannot be written does not stop the command
+		if f, ferr := os.Create(c.Log); ferr != nil {
+			_, _ = fmt.Fprintf(rt.Stdout, "::warning title=%s::--log is not written: %v\n", title, ferr)
+		} else {
+			defer func() { _ = f.Close() }()
+			// two writers mean two copying goroutines: they share the capture behind one lock
+			shared := &lockedWriter{w: mw}
+			log = &teeLog{w: f}
+			cmd.Stdout = io.MultiWriter(shared, log)
+			cmd.Stderr = shared
+		}
+	}
 	err := cmd.Run()
+	if log != nil && log.err != nil {
+		_, _ = fmt.Fprintf(rt.Stdout, "::warning title=%s::--log is incomplete: %v\n", title, log.err)
+	}
 
 	status := 0
 	if err != nil {
@@ -74,6 +110,31 @@ func (c *SoftCmd) Run(rt *runtime.Runtime) error {
 		return &runtime.ExitError{Code: status, Err: err, Printed: true}
 	}
 	return nil
+}
+
+// teeLog keeps the first failure of the --log file to itself and writes no more: an error returned to the
+// copying of the command's output would stop the command.
+type teeLog struct {
+	w   io.Writer
+	err error
+}
+
+func (t *teeLog) Write(p []byte) (int, error) {
+	if t.err == nil {
+		_, t.err = t.w.Write(p)
+	}
+	return len(p), nil
+}
+
+type lockedWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (l *lockedWriter) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.w.Write(p)
 }
 
 // ExtractCause extracts warnings titled title and, on non-zero status, the first error line

@@ -1,7 +1,6 @@
 package release_test
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/blackbirdworks/toolkit/internal/release"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func TestVerifyImagesCmd_ToolOutput(t *testing.T) {
@@ -63,7 +63,7 @@ func TestVerifyImagesCmd_ToolOutput(t *testing.T) {
 			dir := t.TempDir()
 			tool := func(name, body string) string {
 				path := filepath.Join(dir, name)
-				require.NoError(t, os.WriteFile(path, []byte("#!/usr/bin/env bash\n"+body+"\n"), 0o755))
+				testhelpers.WriteExec(t, path, "#!/usr/bin/env bash\n"+body+"\n")
 				return path
 			}
 			rt, _, stderr := makeRT(`[{"name":"example.com/a","digest":"sha256:1"}]`, "", "")

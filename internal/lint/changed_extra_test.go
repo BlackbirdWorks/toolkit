@@ -13,6 +13,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/lint"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func TestChangedCmd_ExtraPaths(t *testing.T) {
@@ -31,7 +32,7 @@ func TestChangedCmd_ExtraPaths(t *testing.T) {
 
 	logFile := filepath.Join(dir, "calls.log")
 	fakeLint := filepath.Join(dir, "fake-lint")
-	require.NoError(t, os.WriteFile(fakeLint, []byte("#!/usr/bin/env bash\necho \"$*\" >> "+logFile+"\nexit 0\n"), 0o755))
+	testhelpers.WriteExec(t, fakeLint, "#!/usr/bin/env bash\necho \"$*\" >> "+logFile+"\nexit 0\n")
 
 	cacheDir := filepath.Join(dir, "gocache")
 	require.NoError(t, os.MkdirAll(cacheDir, 0o755))
@@ -72,7 +73,7 @@ func TestChangedCmd_ExtraPaths(t *testing.T) {
 
 	// Failing linter propagates error while still running cache trim hook cleanly.
 	failLint := filepath.Join(dir, "fail-lint")
-	require.NoError(t, os.WriteFile(failLint, []byte("#!/usr/bin/env bash\nexit 1\n"), 0o755))
+	testhelpers.WriteExec(t, failLint, "#!/usr/bin/env bash\nexit 1\n")
 	err = (&lint.ChangedCmd{
 		Dir:              dir,
 		Files:            []string{"pkg/tagged/t.go"},

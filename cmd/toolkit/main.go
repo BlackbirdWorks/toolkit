@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/blackbirdworks/toolkit/internal/cli"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 )
 
 var (
@@ -16,8 +17,14 @@ var (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	context.AfterFunc(ctx, stop)
+	signals := make(chan os.Signal, 2)
+	stopSignals := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT}
+	// a hangup that was ignored at the start stays ignored, as under nohup
+	if !signal.Ignored(syscall.SIGHUP) {
+		stopSignals = append(stopSignals, syscall.SIGHUP)
+	}
+	signal.Notify(signals, stopSignals...)
+	ctx, stop := proc.NotifyContext(context.Background(), signals, func() { signal.Stop(signals) })
 
 	code := cli.Main(
 		ctx,

@@ -3,7 +3,6 @@ package release
 import (
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
 
@@ -11,6 +10,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/ghapi"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -208,8 +208,11 @@ func (c *PublishCmd) Run(rt *runtime.Runtime) error {
 	_, _ = fmt.Fprintf(rt.Stdout, "tags: %s\n", strings.Join(tags, " "))
 
 	// 1. Version tag first.
-	if out, err := exec.CommandContext(rt.Ctx, c.Docker, "buildx", "imagetools", "create", c.Image, "--tag", imageName+":"+c.Tag).CombinedOutput(); err != nil {
-		return fmt.Errorf("set version tag %s: %w: %s", c.Tag, err, strings.TrimSpace(string(out)))
+	out, cmdErr := proc.Command(
+		rt.Ctx, c.Docker, "buildx", "imagetools", "create", c.Image, "--tag", imageName+":"+c.Tag,
+	).CombinedOutput()
+	if cmdErr != nil {
+		return fmt.Errorf("set version tag %s: %w: %s", c.Tag, cmdErr, strings.TrimSpace(string(out)))
 	}
 
 	// 2. Moving tags second.
@@ -221,8 +224,8 @@ func (c *PublishCmd) Run(rt *runtime.Runtime) error {
 	}
 	if len(moveArgs) > 0 {
 		cmdArgs := append([]string{"buildx", "imagetools", "create", c.Image}, moveArgs...)
-		if out, err := exec.CommandContext(rt.Ctx, c.Docker, cmdArgs...).CombinedOutput(); err != nil {
-			return fmt.Errorf("set moving tags: %w: %s", err, strings.TrimSpace(string(out)))
+		if out, cmdErr := proc.Command(rt.Ctx, c.Docker, cmdArgs...).CombinedOutput(); cmdErr != nil {
+			return fmt.Errorf("set moving tags: %w: %s", cmdErr, strings.TrimSpace(string(out)))
 		}
 	}
 

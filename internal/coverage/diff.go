@@ -5,11 +5,12 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/blackbirdworks/toolkit/internal/proc"
 )
 
 var hunkHeaderRe = regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@`)
@@ -83,7 +84,7 @@ func computeDiffCoverage(
 	blocksByFile map[string][]blockWithCount,
 	stats map[string]*fileStat,
 ) (*DiffSummary, error) {
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "diff", base+"...HEAD", "-U0")
+	cmd := proc.Command(ctx, "git", "-C", root, "diff", base+"...HEAD", "-U0")
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("git diff %s...HEAD: %w", base, err)

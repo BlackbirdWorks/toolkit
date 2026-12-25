@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"sort"
 	"strings"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -68,7 +68,7 @@ func (c *SBOMCmd) Run(rt *runtime.Runtime) error {
 		if dockerBin == "" {
 			dockerBin = "docker"
 		}
-		out, err := exec.CommandContext(
+		out, err := proc.Command(
 			rt.Ctx, dockerBin, "buildx", "imagetools", "inspect", c.Image, "--format", "{{ json .SBOM }}",
 		).Output()
 		if err != nil {

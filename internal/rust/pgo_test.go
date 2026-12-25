@@ -12,6 +12,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 	"github.com/blackbirdworks/toolkit/internal/rust"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func makeRT(sumPath string) (*runtime.Runtime, *bytes.Buffer, *bytes.Buffer) {
@@ -34,7 +35,7 @@ func makeRT(sumPath string) (*runtime.Runtime, *bytes.Buffer, *bytes.Buffer) {
 func writeExec(t *testing.T, p, body string) string {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
-	require.NoError(t, os.WriteFile(p, []byte("#!/usr/bin/env bash\n"+body), 0o755))
+	testhelpers.WriteExec(t, p, "#!/usr/bin/env bash\n"+body)
 	return p
 }
 

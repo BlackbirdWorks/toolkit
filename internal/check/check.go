@@ -9,13 +9,13 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -130,7 +130,7 @@ func (c *ChangesCmd) Run(rt *runtime.Runtime) error {
 		return emitChangesOutputs(rt, outputs)
 	}
 
-	cmd := exec.CommandContext(rt.Ctx, "git", "-C", c.Dir, "diff", "--name-only", c.Base, c.Head)
+	cmd := proc.Command(rt.Ctx, "git", "-C", c.Dir, "diff", "--name-only", c.Base, c.Head)
 	out, err := cmd.Output()
 	if err != nil {
 		return fmt.Errorf("git diff %s %s: %w", c.Base, c.Head, err)

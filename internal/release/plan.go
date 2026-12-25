@@ -5,11 +5,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -302,7 +302,7 @@ func (c *PlanCmd) planBump(
 			if !gitRefExists(rt, c.Dir, c.MainRef) {
 				return "", "", false, false, false, "", fail(fmt.Sprintf("%s is not fetched (the checkout needs the full history)", c.MainRef))
 			}
-			cmd := exec.CommandContext(rt.Ctx, "git", "-C", c.Dir, "merge-base", "--is-ancestor", commit, c.MainRef)
+			cmd := proc.Command(rt.Ctx, "git", "-C", c.Dir, "merge-base", "--is-ancestor", commit, c.MainRef)
 			if err := cmd.Run(); err != nil {
 				return "", "", false, false, false, "", fail(fmt.Sprintf("commit %s is not on main", commit))
 			}
@@ -405,7 +405,7 @@ func listGitTags(rt *runtime.Runtime, dir string) ([]string, error) {
 
 func gitOut(rt *runtime.Runtime, dir string, args ...string) (string, error) {
 	fullArgs := append([]string{"-C", dir}, args...)
-	cmd := exec.CommandContext(rt.Ctx, "git", fullArgs...)
+	cmd := proc.Command(rt.Ctx, "git", fullArgs...)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
@@ -414,7 +414,7 @@ func gitOut(rt *runtime.Runtime, dir string, args ...string) (string, error) {
 }
 
 func gitRefExists(rt *runtime.Runtime, dir, ref string) bool {
-	cmd := exec.CommandContext(rt.Ctx, "git", "-C", dir, "rev-parse", "-q", "--verify", ref)
+	cmd := proc.Command(rt.Ctx, "git", "-C", dir, "rev-parse", "-q", "--verify", ref)
 	return cmd.Run() == nil
 }
 

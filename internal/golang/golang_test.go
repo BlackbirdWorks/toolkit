@@ -12,6 +12,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/golang"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func makeRT(outPath string) (*runtime.Runtime, *bytes.Buffer) {
@@ -68,7 +69,7 @@ func TestGoPGOAndWrappers(t *testing.T) {
 		require.NoError(t, os.WriteFile(empty, nil, 0o600))
 		require.NoError(t, os.WriteFile(prof, []byte("pprof"), 0o600))
 		fakeGo := filepath.Join(dir, "fake-go")
-		require.NoError(t, os.WriteFile(fakeGo, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755))
+		testhelpers.WriteExec(t, fakeGo, "#!/usr/bin/env bash\nexit 0\n")
 
 		rt, stdout := makeRT("")
 		require.Error(t, (&golang.ValidateCmd{Profile: empty, GoCmd: fakeGo}).Run(rt))

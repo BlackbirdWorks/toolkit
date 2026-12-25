@@ -12,6 +12,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/runner"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func makeRT(outPath string) (*runtime.Runtime, *bytes.Buffer) {
@@ -46,7 +47,7 @@ func TestSwapCmd(t *testing.T) {
 		dir := t.TempDir()
 		logFile := filepath.Join(dir, "calls.log")
 		fakeSudo := filepath.Join(dir, "sudo")
-		require.NoError(t, os.WriteFile(fakeSudo, []byte("#!/usr/bin/env bash\necho \"$*\" >> "+logFile+"\nexit 0\n"), 0o755))
+		testhelpers.WriteExec(t, fakeSudo, "#!/usr/bin/env bash\necho \"$*\" >> "+logFile+"\nexit 0\n")
 		swaps := filepath.Join(dir, "swaps")
 		require.NoError(t, os.WriteFile(swaps, []byte("Filename Type Size Used Priority\n"), 0o600))
 
