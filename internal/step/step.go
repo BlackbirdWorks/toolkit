@@ -41,7 +41,10 @@ type SoftCmd struct {
 // Help is the detailed help of the command.
 func (SoftCmd) Help() string {
 	return "When stdin is a terminal the command stays in toolkit's process group, so that it can read the " +
-		"terminal. Otherwise it has a group of its own, which SIGINT, SIGTERM, SIGHUP and SIGQUIT to " +
+		"terminal. SIGINT, SIGHUP and SIGQUIT are then taken to come from the terminal, which sends them to the " +
+		"command as well, so toolkit does not send them again: sent to toolkit alone (kill), they reach the " +
+		"command only as the terminate after the wait. Send SIGTERM, or a second signal, to stop at once. " +
+		"Otherwise it has a group of its own, which SIGINT, SIGTERM, SIGHUP and SIGQUIT to " +
 		"toolkit stop. An uncatchable kill (SIGKILL) of toolkit leaves behind children that ignore the " +
 		"interrupt: toolkit cannot stop them any more."
 }
@@ -67,6 +70,7 @@ func (c *SoftCmd) Run(rt *runtime.Runtime) error {
 	cmd.Stdin = rt.Stdin
 	cmd.Stdout = mw
 	cmd.Stderr = mw
+	var log *teeLog
 	if c.Log != "" {
 		// as with tee, a log that cannot be written does not stop the command
 		if f, ferr := os.Create(c.Log); ferr != nil {
@@ -75,11 +79,15 @@ func (c *SoftCmd) Run(rt *runtime.Runtime) error {
 			defer func() { _ = f.Close() }()
 			// two writers mean two copying goroutines: they share the capture behind one lock
 			shared := &lockedWriter{w: mw}
-			cmd.Stdout = io.MultiWriter(shared, f)
+			log = &teeLog{w: f}
+			cmd.Stdout = io.MultiWriter(shared, log)
 			cmd.Stderr = shared
 		}
 	}
 	err := cmd.Run()
+	if log != nil && log.err != nil {
+		_, _ = fmt.Fprintf(rt.Stdout, "::warning title=%s::--log is incomplete: %v\n", title, log.err)
+	}
 
 	status := 0
 	if err != nil {
@@ -102,6 +110,20 @@ func (c *SoftCmd) Run(rt *runtime.Runtime) error {
 		return &runtime.ExitError{Code: status, Err: err, Printed: true}
 	}
 	return nil
+}
+
+// teeLog keeps the first failure of the --log file to itself and writes no more: an error returned to the
+// copying of the command's output would stop the command.
+type teeLog struct {
+	w   io.Writer
+	err error
+}
+
+func (t *teeLog) Write(p []byte) (int, error) {
+	if t.err == nil {
+		_, t.err = t.w.Write(p)
+	}
+	return len(p), nil
 }
 
 type lockedWriter struct {

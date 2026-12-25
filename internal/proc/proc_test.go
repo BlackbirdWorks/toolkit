@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -156,4 +158,67 @@ func TestStopReleasesTheWatcher(t *testing.T) {
 	stop()
 	stop()
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
+}
+
+// The command has exited, but what it left behind still holds its output when the context is cancelled.
+func TestCancelWhileOutputIsPending(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		reap bool
+	}{
+		{name: "command"},
+		{name: "command whose leftovers are reaped", reap: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			read, write, err := os.Pipe()
+			require.NoError(t, err)
+			defer read.Close()
+			require.NoError(t, read.SetReadDeadline(time.Now().Add(30*time.Second)))
+			// not a file, so that Run has output to wait for
+			cmd := proc.Command(ctx, "bash", "-c", "sleep 600 & echo $$")
+			cmd.Stdout = struct{ io.Writer }{write}
+			cmd.StopTimeout, cmd.Reap = time.Second, tc.reap
+			done := make(chan error, 1)
+			go func() { done <- cmd.Run() }()
+
+			line, err := bufio.NewReader(read).ReadString('\n')
+			require.NoError(t, err)
+			pid, err := strconv.Atoi(strings.TrimSpace(line))
+			require.NoError(t, err)
+			// gone, not only exited: Run has then collected its status
+			require.Eventually(t, func() bool { return syscall.Kill(pid, 0) != nil }, 10*time.Second, time.Millisecond)
+			cancel()
+			require.ErrorIs(t, <-done, context.Canceled)
+		})
+	}
+}
+
+func TestSignalIsTheCause(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		sig  os.Signal
+		want string
+	}{
+		{name: "interrupt", sig: os.Interrupt, want: "signal: interrupt"},
+		{name: "terminate", sig: syscall.SIGTERM, want: "signal: terminated"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			signals := make(chan os.Signal)
+			ctx, stop := proc.NotifyContext(context.Background(), signals, func() {})
+			defer stop()
+			signals <- tc.sig
+			<-ctx.Done()
+			assert.EqualError(t, context.Cause(ctx), tc.want)
+		})
+	}
 }

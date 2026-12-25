@@ -74,8 +74,12 @@ func (c *ShipCmd) Run(rt *runtime.Runtime) error {
 		return usageError("%w", loadErr)
 	}
 
+	// before anything is removed or written below --unchecked
+	if err = checkApart(prebuilt, unchecked, native, cross, name); err != nil {
+		return err
+	}
 	// an earlier run's cross candidate must not pass for this run's
-	if err = dropCandidate(prebuilt, unchecked, cross, name); err != nil {
+	if err = dropCandidate(unchecked, cross, name); err != nil {
 		return err
 	}
 
@@ -149,14 +153,66 @@ func (c *ShipCmd) Run(rt *runtime.Runtime) error {
 	return rt.Ctx.Err()
 }
 
-// dropCandidate removes the binaries an earlier run left in unchecked for the cross target.
-func dropCandidate(prebuilt, unchecked, cross, name string) error {
-	// the same directory holds the plain binaries that ship
-	a, aErr := os.Stat(prebuilt)
-	b, bErr := os.Stat(unchecked)
-	if aErr == nil && bErr == nil && os.SameFile(a, b) {
-		return usageError("--unchecked is --prebuilt: the candidate needs a directory of its own")
+// checkApart refuses an --unchecked that reaches the plain binaries which ship, by whatever path: the
+// same place, a directory above or below, or a link to one of them.
+func checkApart(prebuilt, unchecked, native, cross, name string) error {
+	dst := filepath.Join(unchecked, cross, name)
+	shipped := []string{prebuilt}
+	for _, triple := range []string{native, cross} {
+		shipped = append(shipped, filepath.Join(prebuilt, triple), filepath.Join(prebuilt, triple, name))
 	}
+	for _, u := range []string{unchecked, filepath.Dir(dst), dst, dst + "-plain"} {
+		for _, p := range shipped {
+			if within(u, p) || within(p, u) {
+				return usageError("--unchecked overlaps --prebuilt (%s reaches %s): "+
+					"the candidate needs a directory of its own", u, p)
+			}
+		}
+	}
+	return nil
+}
+
+// within reports whether path is dir or lies below it, once links are followed. dir must exist.
+func within(path, dir string) bool {
+	want, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	for p := followLinks(path, maxLinks); ; p = filepath.Dir(p) {
+		if info, statErr := os.Stat(p); statErr == nil && os.SameFile(info, want) {
+			return true
+		}
+		if p == filepath.Dir(p) {
+			return false
+		}
+	}
+}
+
+// maxLinks ends the walk through links that point at each other.
+const maxLinks = 40
+
+// followLinks is filepath.EvalSymlinks for a path that need not exist yet.
+func followLinks(path string, links int) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return path
+	}
+	path = filepath.Join(followLinks(parent, links), filepath.Base(path))
+	target, err := os.Readlink(path)
+	if err != nil || links == 0 {
+		return path
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	return followLinks(target, links-1)
+}
+
+// dropCandidate removes the binaries an earlier run left in unchecked for the cross target.
+func dropCandidate(unchecked, cross, name string) error {
 	dst := filepath.Join(unchecked, cross, name)
 	for _, p := range []string{dst, dst + "-plain"} {
 		// a failed removal matters only if a binary is left to be taken for this run's
@@ -176,36 +232,40 @@ func (c *ShipCmd) build(target, name, profile, out string) *BuildCmd {
 	}
 }
 
-// attempt runs one target's optimisation and turns its failure into a warning with the first error line.
+// attempt runs one target's optimisation and turns its failure into a warning with the first error line,
+// or with the error itself when the output has none.
 func (c *ShipCmd) attempt(rt *runtime.Runtime, triple string, fn func(*runtime.Runtime) error) {
 	log := &lockedBuffer{}
 	sub := *rt
 	sub.Stdout = io.MultiWriter(rt.Stdout, log)
 	sub.Stderr = io.MultiWriter(rt.Stderr, log)
 	if err := fn(&sub); err != nil {
-		// the command's own reason comes before ours, which is only "exit status N"
-		reason := why(log.String())
+		// the command's own error line comes before ours, which may be only "exit status N"
+		reason, last := why(log.String())
 		if reason == "" {
 			reason = err.Error()
+			// context only: it may as well be a note of a step that succeeded
+			if last != "" {
+				reason += " (last line of the output: " + last + ")"
+			}
 		}
 		_, _ = fmt.Fprintln(sub.Stderr, err)
 		warnPGO(rt, fmt.Sprintf("%s: the profile-optimised build failed: %s", triple, reason))
 	}
 }
 
-// why is the first error line of log, else its last non-empty line, else "".
-func why(log string) string {
+// why is the first error line of log, else "" and the last non-empty line.
+func why(log string) (errorLine, last string) {
 	errLine := regexp.MustCompile(`^(error|::error::)`)
-	last := ""
 	for _, ln := range splitLines(log) {
 		if errLine.MatchString(ln) {
-			return strings.TrimPrefix(ln, "::error::")
+			return strings.TrimPrefix(ln, "::error::"), ""
 		}
 		if strings.TrimSpace(ln) != "" {
 			last = ln
 		}
 	}
-	return last
+	return "", last
 }
 
 type lockedBuffer struct {

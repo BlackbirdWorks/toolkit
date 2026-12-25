@@ -5,6 +5,10 @@
 // A child whose stdin is a terminal stays in this process's group, so that it can read the terminal. The
 // terminal's signals then reach it directly and are not sent again; any other cancellation signals the
 // child alone, not what it started.
+//
+// A process cannot tell a terminal's SIGINT, SIGHUP or SIGQUIT from the same signal sent to it alone. In a
+// shared group such a signal is therefore never sent on: the child gets the terminate after the wait, or at
+// once by a second signal or a SIGTERM.
 package proc
 
 import (
@@ -94,7 +98,8 @@ func Command(ctx context.Context, name string, args ...string) *Cmd {
 }
 
 // Run starts the command and waits for it and for its output. A command that exits successfully while
-// something it left behind still holds its output is a success.
+// something it left behind still holds its output is a success, unless the context is cancelled before
+// Run is done: then the error is the context's.
 func (c *Cmd) Run() error {
 	stop := c.StopTimeout
 	if stop <= 0 {
@@ -124,7 +129,11 @@ func (c *Cmd) Run() error {
 		kill(c.Cmd)
 	}
 	if errors.Is(err, exec.ErrWaitDelay) && c.ProcessState.Success() {
-		return nil
+		err = nil
+	}
+	// Wait returns nil for a cancellation that came while only the output was still pending
+	if err == nil {
+		return c.ctx.Err()
 	}
 	return err
 }

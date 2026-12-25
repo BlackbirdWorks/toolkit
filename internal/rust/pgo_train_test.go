@@ -254,7 +254,8 @@ func TestShip(t *testing.T) {
 		{
 			name: "native binary does not answer", markers: []string{"broken-optimised-" + x86},
 			wantNative: plain, wantUnchecked: "optimised-" + arm + "\n",
-			want: []string{x86 + ": the profile-optimised build failed: relay did not answer"},
+			want: []string{x86 + ": the profile-optimised build failed: workload failed: exit status 1 " +
+				"(last line of the output: relay did not answer)"},
 		},
 		{
 			name: "cross build fails", markers: []string{"fail-optimised-" + arm},

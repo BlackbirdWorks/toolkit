@@ -36,6 +36,7 @@ func TestPrebuiltEnv(t *testing.T) {
 		name     string
 		existing string // "", "link" or "file" at the link path
 		toolkit  string // --toolkit, "toolkit" (the binary), "toolkit-import-binary" or "alias" to that
+		readOnly bool   // the directory of the link
 		wantErr  string
 	}{
 		{name: "creates the link", toolkit: "toolkit"},
@@ -43,6 +44,10 @@ func TestPrebuiltEnv(t *testing.T) {
 		{name: "keeps a regular file", toolkit: "toolkit", existing: "file", wantErr: "is not a link"},
 		{name: "toolkit is the link itself", toolkit: "toolkit-import-binary", existing: "link"},
 		{name: "toolkit is an alias of the link", toolkit: "alias", existing: "link"},
+		{
+			name: "the old link cannot be removed", toolkit: "toolkit", existing: "link", readOnly: true,
+			wantErr: "permission denied",
+		},
 		{name: "toolkit does not exist", toolkit: "missing", existing: "link", wantErr: "resolve the toolkit binary"},
 	}
 	for _, tc := range tests {
@@ -60,6 +65,10 @@ func TestPrebuiltEnv(t *testing.T) {
 				require.NoError(t, os.Symlink(bin, link))
 			case "file":
 				require.NoError(t, os.WriteFile(link, nil, 0o644))
+			}
+			if tc.readOnly {
+				require.NoError(t, os.Chmod(dir, 0o555))
+				t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 			}
 			env := filepath.Join(dir, "env")
 			var stdout bytes.Buffer

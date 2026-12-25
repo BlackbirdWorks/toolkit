@@ -32,12 +32,23 @@ func TestSignalsWithATerminalAsStdin(t *testing.T) {
 		relay  bool
 		first  os.Signal
 		second os.Signal
+		// cancel ends the context without a signal
+		cancel bool
 		want   []string
 		absent []string
 	}{
 		{
 			name: "a terminal signal is not sent again", script: script, stop: time.Millisecond, first: os.Interrupt,
 			want: []string{"got TERM"}, absent: []string{"got INT"},
+		},
+		{
+			// toolkit cannot tell it from the terminal's: SIGTERM or a second signal is the way to stop at once
+			name: "a second interrupt sent to toolkit alone stops the child", script: script, stop: time.Hour,
+			first: os.Interrupt, second: os.Interrupt, absent: []string{"got INT", "got TERM"},
+		},
+		{
+			name: "a cancellation without a signal interrupts the child", script: script, stop: time.Millisecond,
+			cancel: true, want: []string{"got INT", "got TERM"},
 		},
 		{
 			name: "another signal interrupts the child", script: script, stop: time.Millisecond, first: syscall.SIGTERM,
@@ -60,7 +71,9 @@ func TestSignalsWithATerminalAsStdin(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			signals := make(chan os.Signal)
-			ctx, stop := proc.NotifyContext(context.Background(), signals, func() {})
+			parent, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ctx, stop := proc.NotifyContext(parent, signals, func() {})
 			defer stop()
 			_, terminal := testhelpers.OpenPTY(t)
 			read, write, err := os.Pipe()
@@ -78,9 +91,16 @@ func TestSignalsWithATerminalAsStdin(t *testing.T) {
 
 			out := bufio.NewReader(read)
 			got := readUntil(t, out, "ready")
-			signals <- tc.first
+			if tc.cancel {
+				cancel()
+			} else {
+				signals <- tc.first
+			}
 			if tc.second != nil {
-				got += readUntil(t, out, "got INT")
+				// a child that got nothing from the first signal has nothing to say before the second
+				if tc.first != os.Interrupt {
+					got += readUntil(t, out, "got INT")
+				}
 				signals <- tc.second
 			}
 			rest, err := io.ReadAll(out)

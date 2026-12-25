@@ -63,11 +63,6 @@ func TestShipUsageErrors(t *testing.T) {
 			change:  func(c *rust.ShipCmd) { c.Workload += ".nothing" },
 			wantErr: "read workload",
 		},
-		{
-			name:    "unchecked is the prebuilt directory",
-			change:  func(c *rust.ShipCmd) { c.Unchecked = c.Prebuilt },
-			wantErr: "--unchecked is --prebuilt",
-		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,6 +73,79 @@ func TestShipUsageErrors(t *testing.T) {
 			err := cmd.Run(rt)
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.Equal(t, runtime.ExitUsage, runtime.ExitCodeOf(err))
+		})
+	}
+}
+
+// Any way --unchecked reaches the plain binaries is refused before a file is removed or written.
+func TestShipUncheckedOverlapsPrebuilt(t *testing.T) {
+	t.Parallel()
+
+	link := func(t *testing.T, target, name string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(name), 0o755))
+		require.NoError(t, os.RemoveAll(name))
+		require.NoError(t, os.Symlink(target, name))
+	}
+	tests := []struct {
+		name   string
+		change func(t *testing.T, c *rust.ShipCmd)
+	}{
+		{name: "the same directory", change: func(_ *testing.T, c *rust.ShipCmd) { c.Unchecked = c.Prebuilt }},
+		{name: "a link to it", change: func(t *testing.T, c *rust.ShipCmd) {
+			t.Helper()
+			link(t, c.Prebuilt, c.Unchecked)
+		}},
+		{name: "a child of it", change: func(t *testing.T, c *rust.ShipCmd) {
+			t.Helper()
+			c.Unchecked = filepath.Join(c.Prebuilt, "unchecked")
+			writeFile(t, filepath.Join(c.Unchecked, arm, "app"), "earlier")
+		}},
+		{name: "a parent of it", change: func(_ *testing.T, c *rust.ShipCmd) {
+			c.Unchecked = filepath.Dir(c.Prebuilt)
+		}},
+		{name: "a relative path into it", change: func(t *testing.T, c *rust.ShipCmd) {
+			t.Helper()
+			cwd, err := os.Getwd()
+			require.NoError(t, err)
+			c.Unchecked, err = filepath.Rel(cwd, filepath.Join(c.Prebuilt, "sub"))
+			require.NoError(t, err)
+		}},
+		{name: "a link to a directory still to be made in it", change: func(t *testing.T, c *rust.ShipCmd) {
+			t.Helper()
+			link(t, filepath.Join("prebuilt", "later"), c.Unchecked)
+		}},
+		{name: "its cross directory is linked into it", change: func(t *testing.T, c *rust.ShipCmd) {
+			t.Helper()
+			link(t, filepath.Join(c.Prebuilt, arm), filepath.Join(c.Unchecked, arm))
+		}},
+		{name: "the candidate is linked to a plain binary", change: func(t *testing.T, c *rust.ShipCmd) {
+			t.Helper()
+			link(t, filepath.Join(c.Prebuilt, arm, "app"), filepath.Join(c.Unchecked, arm, "app"))
+		}},
+		{name: "the plain copy is linked to a plain binary", change: func(t *testing.T, c *rust.ShipCmd) {
+			t.Helper()
+			link(t, filepath.Join(c.Prebuilt, x86, "app"), filepath.Join(c.Unchecked, arm, "app-plain"))
+		}},
+		{name: "a plain binary directory is linked into it", change: func(t *testing.T, c *rust.ShipCmd) {
+			t.Helper()
+			moved := filepath.Join(c.Unchecked, arm)
+			writeFile(t, filepath.Join(moved, "app"), "plain")
+			link(t, moved, filepath.Join(c.Prebuilt, arm))
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cmd := shipCmd(t, t.TempDir())
+			tc.change(t, cmd)
+			rt, _, _ := makeRT("")
+			err := cmd.Run(rt)
+			require.ErrorContains(t, err, "--unchecked overlaps --prebuilt")
+			assert.Equal(t, runtime.ExitUsage, runtime.ExitCodeOf(err))
+			for _, triple := range []string{x86, arm} {
+				assert.Equal(t, "plain", readFile(t, filepath.Join(cmd.Prebuilt, triple, "app")))
+			}
 		})
 	}
 }
@@ -138,6 +206,30 @@ func TestShipFallbacks(t *testing.T) {
 			setup:      func(t *testing.T, _ string, c *rust.ShipCmd) { t.Helper(); writeFile(t, c.Aside, "file") },
 			wantNative: "optimised-" + x86 + "\n",
 			want:       []string{x86 + ": the plain binary was not kept", x86 + ": ships the profile-optimised"},
+		},
+		{
+			// the last line of the log is then a success note of the step before
+			name: "the workload cannot be started",
+			setup: func(t *testing.T, _ string, c *rust.ShipCmd) {
+				t.Helper()
+				writeFile(t, c.Workload, "run: [no-such-workload]\n")
+			},
+			wantNative: "plain",
+			want: []string{
+				x86 + ": the profile-optimised build failed: workload failed: " + `exec: "no-such-workload"`,
+			},
+		},
+		{
+			name: "the cross profiles cannot be merged",
+			setup: func(t *testing.T, dir string, c *rust.ShipCmd) {
+				t.Helper()
+				c.LLVMProfdata = writeFile(t, filepath.Join(dir, "profdata"), "#!/bin/sh\n"+
+					`case "$*" in *arm-raw*) echo "error: bad profile" >&2; exit 1;; esac`+"\n"+
+					`echo merged > "$3"`+"\n")
+				require.NoError(t, os.Chmod(c.LLVMProfdata, 0o755))
+			},
+			wantNative: "optimised-" + x86 + "\n",
+			want:       []string{arm + ": the profile-optimised build failed: error: bad profile"},
 		},
 		{
 			name:       "unchecked cannot be written",
@@ -297,6 +389,28 @@ func TestTrainingErrors(t *testing.T) {
 				}).Run(rt)
 			},
 			wantErr: "prepare the workload",
+		},
+		{
+			name: "check without the workload file",
+			run: func(t *testing.T, dir string, rt *runtime.Runtime) error {
+				t.Helper()
+				return (&rust.CheckCmd{
+					Binary: filepath.Join(dir, "none"), Workload: filepath.Join(dir, "none.yaml"),
+					Rustc: testdata(t, "rustc"),
+				}).Run(rt)
+			},
+			wantErr: "read workload",
+		},
+		{
+			name: "train with a file as --raw-dir",
+			run: func(t *testing.T, dir string, rt *runtime.Runtime) error {
+				t.Helper()
+				return (&rust.TrainCmd{
+					Binary: filepath.Join(dir, "bin"), RawDir: writeFile(t, filepath.Join(dir, "raw"), "x"),
+					Rustc: testdata(t, "rustc"),
+				}).Run(rt)
+			},
+			wantErr: "not a directory",
 		},
 	}
 	for _, tc := range tests {

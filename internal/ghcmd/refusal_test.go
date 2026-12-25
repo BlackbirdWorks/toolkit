@@ -25,7 +25,9 @@ func TestIssueSyncAndDriftRefusals(t *testing.T) {
 	tests := []struct {
 		name string
 		// issues is the answer to the list of open issues; every write is refused
-		issues  string
+		issues string
+		// closes lets the close through, so that only the comment before it can fail
+		closes  bool
 		cmd     func(api, dir string) command
 		wantErr string
 	}{
@@ -40,7 +42,7 @@ func TestIssueSyncAndDriftRefusals(t *testing.T) {
 			cmd: func(api, _ string) command { return &ghcmd.IssueSyncCmd{Repo: "o/r", APIURL: api} },
 		},
 		{
-			name: "comment before closing is refused", issues: open, wantErr: "500",
+			name: "comment before closing is refused", issues: open, closes: true, wantErr: "comments: 500",
 			cmd: func(api, _ string) command {
 				return &ghcmd.IssueSyncCmd{Repo: "o/r", Title: "T", State: "closed", Body: "b", APIURL: api}
 			},
@@ -108,6 +110,10 @@ func TestIssueSyncAndDriftRefusals(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet && r.URL.Path == "/repos/o/r/issues" && tc.issues != "" {
 					_, _ = w.Write([]byte(tc.issues))
+					return
+				}
+				if r.Method == http.MethodPatch && tc.closes {
+					_, _ = w.Write([]byte("{}"))
 					return
 				}
 				w.WriteHeader(http.StatusInternalServerError)
