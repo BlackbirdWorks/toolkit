@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -425,4 +426,37 @@ func TestMergeAndBuildErrors(t *testing.T) {
 			require.ErrorContains(t, tc.run(t, dir, raw, rt), tc.wantErr)
 		})
 	}
+}
+
+// Cancelling a build stops what cargo started, not only cargo.
+func TestCancelStopsTheCargoGroup(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cargo := testhelpers.WriteExec(t, filepath.Join(dir, "cargo"),
+		"#!/usr/bin/env bash\ntrap '' INT\nsleep 600 &\ntrap 'exit 1' INT\necho ready\nwhile :; do :; done\n")
+	// every process of the build holds the write end: the end of the file means they are all gone
+	read, write, err := os.Pipe()
+	require.NoError(t, err)
+	defer read.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rt, _, _ := makeRT("")
+	rt.Ctx, rt.Stdout, rt.Stderr = ctx, write, write
+	done := make(chan error, 1)
+	go func() {
+		done <- (&rust.InstrumentCmd{
+			Target: x86, Package: "app", Out: filepath.Join(dir, "out"), Dir: dir, Cargo: cargo,
+			Rustc: testdata(t, "rustc"), StopTimeout: time.Second,
+		}).Run(rt)
+		_ = write.Close()
+	}()
+	out := bufio.NewReader(read)
+	line, err := out.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "ready\n", line)
+	cancel()
+	_, err = io.ReadAll(out)
+	require.NoError(t, err)
+	require.ErrorContains(t, <-done, "instrumented build")
 }
