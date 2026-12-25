@@ -153,7 +153,7 @@ func TestCancelStopsTheWorkload(t *testing.T) {
 	rt.Ctx, rt.Stdout, rt.Stderr = ctx, out, io.Discard
 	err := (&rust.CheckCmd{
 		Binary:   writeFile(t, filepath.Join(dir, "bin"), "x"),
-		Workload: writeFile(t, filepath.Join(dir, "w.yaml"), `run: [bash, "`+testdata(t, "stop.sh")+`", "{work}"]`),
+		Workload: writeFile(t, filepath.Join(dir, "w.yaml"), `run: [bash, "`+testdata(t, "stop.sh")+`"]`),
 		Dir:      dir,
 		Rustc:    testdata(t, "rustc"),
 	}).Run(rt)

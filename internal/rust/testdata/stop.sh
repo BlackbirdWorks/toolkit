@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Waits until it is interrupted: stop.sh <work dir>
+# Runs until it is interrupted. A busy loop: bash runs the trap between two commands, so no interrupt is lost,
+# as one could be just before a blocking builtin.
 trap 'echo stopped cleanly; exit 0' INT
-mkfifo "$1/never"
 echo ready
-read -r _ <> "$1/never"
+while :; do :; done
