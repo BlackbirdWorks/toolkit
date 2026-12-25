@@ -9,7 +9,6 @@ import (
 	"go/build/constraint"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	goruntime "runtime"
@@ -19,6 +18,7 @@ import (
 	"time"
 
 	"github.com/blackbirdworks/toolkit/internal/cache"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -339,7 +339,7 @@ func (c *ChangedCmd) executeLinters(rt *runtime.Runtime, root string, patterns [
 		glBin = "golangci-lint"
 	}
 	var mulintBin string
-	if mulintOut, mErr := exec.CommandContext(rt.Ctx, "go", "tool", "-n", "mulint-vet").Output(); mErr == nil {
+	if mulintOut, mErr := proc.Command(rt.Ctx, "go", "tool", "-n", "mulint-vet").Output(); mErr == nil {
 		mulintBin = strings.TrimSpace(string(mulintOut))
 	}
 
@@ -426,7 +426,7 @@ func groupByBuildTags(rt *runtime.Runtime, root string, patterns []string, logW 
 }
 
 func pkgHasDefaultFiles(rt *runtime.Runtime, root, pattern string) bool {
-	cmd := exec.CommandContext(rt.Ctx, "go", "list", "-e", "-f", "{{.GoFiles}}{{.TestGoFiles}}{{.XTestGoFiles}}", pattern)
+	cmd := proc.Command(rt.Ctx, "go", "list", "-e", "-f", "{{.GoFiles}}{{.TestGoFiles}}{{.XTestGoFiles}}", pattern)
 	cmd.Dir = root
 	out, err := cmd.Output()
 	if err != nil {
@@ -568,7 +568,7 @@ func (c *ChangedCmd) runOne(
 	attempt := 0
 	for {
 		ctx, cancel := context.WithTimeout(rt.Ctx, hardTimeout)
-		cmd := exec.CommandContext(ctx, bin, args...)
+		cmd := proc.Command(ctx, bin, args...)
 		cmd.Dir = root
 		var outBuf bytes.Buffer
 		mw := io.MultiWriter(logW, &outBuf)
@@ -618,6 +618,6 @@ func (c *ChangedCmd) runOne(
 
 func gitCmd(rt *runtime.Runtime, root string, args ...string) ([]byte, error) {
 	fullArgs := append([]string{"-C", root}, args...)
-	cmd := exec.CommandContext(rt.Ctx, "git", fullArgs...)
+	cmd := proc.Command(rt.Ctx, "git", fullArgs...)
 	return cmd.Output()
 }

@@ -12,12 +12,12 @@ import (
 	"go/token"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -182,7 +182,7 @@ func (c *RunCmd) runGo(rt *runtime.Runtime) error {
 }
 
 func runGoFuzzDir(rt *runtime.Runtime, goCmd, modDir, modLabel, pkgDir, fuzzTime string) error {
-	listCmd := exec.CommandContext(rt.Ctx, goCmd, "test", pkgDir, "-list", "^Fuzz")
+	listCmd := proc.Command(rt.Ctx, goCmd, "test", pkgDir, "-list", "^Fuzz")
 	listCmd.Dir = modDir
 	out, err := listCmd.Output()
 	if err != nil {
@@ -198,7 +198,7 @@ func runGoFuzzDir(rt *runtime.Runtime, goCmd, modDir, modLabel, pkgDir, fuzzTime
 	}
 	for _, name := range names {
 		_, _ = fmt.Fprintf(rt.Stdout, "-> %s %s %s (%s)\n", modLabel, pkgDir, name, fuzzTime)
-		runCmd := exec.CommandContext(rt.Ctx, goCmd, "test", "-run=^$", "-fuzz=^"+name+"$", "-fuzztime="+fuzzTime, pkgDir)
+		runCmd := proc.Command(rt.Ctx, goCmd, "test", "-run=^$", "-fuzz=^"+name+"$", "-fuzztime="+fuzzTime, pkgDir)
 		runCmd.Dir = modDir
 		runCmd.Stdout = rt.Stdout
 		runCmd.Stderr = rt.Stderr
@@ -303,7 +303,7 @@ func (c *RunCmd) runRust(rt *runtime.Runtime, fuzzDir string) error {
 		if rustcBin == "" {
 			rustcBin = "rustc"
 		}
-		rustcCmd := exec.CommandContext(rt.Ctx, rustcBin, "-vV")
+		rustcCmd := proc.Command(rt.Ctx, rustcBin, "-vV")
 		rustcCmd.Env = tcEnv
 		out, err := rustcCmd.Output()
 		if err != nil {
@@ -403,7 +403,7 @@ func (c *RunCmd) runRustTarget(
 		cargoFuzz = "cargo-fuzz"
 	}
 	_, _ = fmt.Fprintf(rt.Stdout, "-> fuzzing %s for %ds (max_len %d)\n", name, seconds, maxLen)
-	cmd := exec.CommandContext(rt.Ctx, cargoFuzz, args...)
+	cmd := proc.Command(rt.Ctx, cargoFuzz, args...)
 	cmd.Dir = c.Dir
 	cmd.Env = tcEnv
 	cmd.Stdout = rt.Stdout
@@ -417,7 +417,7 @@ func (c *RunCmd) runRustTarget(
 				"run", "--fuzz-dir", fuzzDir, "--target", triple, name, mergedDir, corpusDir,
 				"--", "-merge=1", fmt.Sprintf("-max_len=%d", maxLen), fmt.Sprintf("-timeout=%d", itemTimeout),
 			}
-			mCmd := exec.CommandContext(rt.Ctx, cargoFuzz, mergeArgs...)
+			mCmd := proc.Command(rt.Ctx, cargoFuzz, mergeArgs...)
 			mCmd.Dir = c.Dir
 			mCmd.Env = tcEnv
 			mCmd.Stdout = rt.Stdout

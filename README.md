@@ -184,7 +184,9 @@ rows: req/s
 
 On cancellation the workload's process group gets an interrupt, then is killed after `--stop-timeout`.
 
-`ship` optimises the native target (instrument, train, merge, build, adopt) and then the cross target from `--cross-raw-dir`. A target that fails keeps its plain binary and warns. The cross-built binary and its plain copy (`<binary>-plain`) go to `--unchecked/<triple>/` for `check` on a machine of that architecture; adopt it with `adopt --require-outcome`.
+`ship` optimises the native target (instrument, train, merge, build, adopt) and then the cross target from `--cross-raw-dir`. A target that fails keeps its plain binary and warns; the native binary is adopted only if `--native-target` is this machine, so that it has run here. Wrong flags (no plain binary at `--prebuilt/<triple>/<binary>`, an unreadable workload file) exit 2. The cross-built binary and its plain copy (`<binary>-plain`) go to `--unchecked/<triple>/` for `check` on a machine of that architecture; adopt it with `adopt --require-outcome`.
+
+Every command toolkit starts has its own process group. On SIGINT or SIGTERM the group is interrupted; if it is still running after `--stop-timeout` (90s; `step soft`, `pgo` and their workloads take the flag) it is terminated and then killed. A second signal ends the wait.
 
 ### Split GoReleaser Build and Publish (Prebuilt Binaries)
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/fuzz"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func TestCorpusMergeAndConfig_ExtraPaths(t *testing.T) {
@@ -150,9 +151,9 @@ func TestCorpusMergeAndConfig_ExtraPaths(t *testing.T) {
 		require.NoError(t, os.WriteFile(filepath.Join(keepDir, "alpha/small"), make([]byte, 10), 0o600))
 
 		fakeRustc := filepath.Join(dir, "rustc")
-		require.NoError(t, os.WriteFile(fakeRustc, []byte("#!/usr/bin/env bash\necho 'host: x86_64-unknown-linux-gnu'\n"), 0o755))
+		testhelpers.WriteExec(t, fakeRustc, "#!/usr/bin/env bash\necho 'host: x86_64-unknown-linux-gnu'\n")
 		fakeCargoFuzz := filepath.Join(dir, "cargo-fuzz")
-		require.NoError(t, os.WriteFile(fakeCargoFuzz, []byte(`#!/usr/bin/env bash
+		testhelpers.WriteExec(t, fakeCargoFuzz, `#!/usr/bin/env bash
 for arg in "$@"; do
   if [[ "$arg" == "-merge=1" ]]; then
     mkdir -p "$7"
@@ -161,7 +162,7 @@ for arg in "$@"; do
   fi
 done
 exit 0
-`), 0o755))
+`)
 
 		var stdout bytes.Buffer
 		rt := &runtime.Runtime{
@@ -191,7 +192,7 @@ exit 0
 
 		// Even when fuzz run exits non-zero, minimise still runs and fuzz error is preserved.
 		failCargoFuzz := filepath.Join(dir, "cargo-fuzz-fail")
-		require.NoError(t, os.WriteFile(failCargoFuzz, []byte(`#!/usr/bin/env bash
+		testhelpers.WriteExec(t, failCargoFuzz, `#!/usr/bin/env bash
 for arg in "$@"; do
   if [[ "$arg" == "-merge=1" ]]; then
     mkdir -p "$7"
@@ -200,7 +201,7 @@ for arg in "$@"; do
   fi
 done
 exit 77
-`), 0o755))
+`)
 		err = (&fuzz.RunCmd{
 			Dir:          dir,
 			Lang:         "rust",
@@ -227,7 +228,7 @@ exit 77
 		cfgPath := filepath.Join(dir, "targets.yaml")
 		require.NoError(t, os.WriteFile(cfgPath, []byte("defaults:\n  max_len: 1024\n  seconds: 45\ntargets:\n  alpha:\n    seconds: 90\n"), 0o600))
 		okFuzz := filepath.Join(dir, "cargo-fuzz-ok")
-		require.NoError(t, os.WriteFile(okFuzz, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755))
+		testhelpers.WriteExec(t, okFuzz, "#!/usr/bin/env bash\nexit 0\n")
 		var cfgOut bytes.Buffer
 		rtCfg := &runtime.Runtime{
 			Ctx:       context.Background(),

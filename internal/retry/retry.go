@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -36,7 +37,8 @@ func (c *Cmd) Run(rt *runtime.Runtime) error {
 	lastCode := runtime.ExitFailure
 	var lastErr error
 	for attempt := 1; attempt <= c.Attempts; attempt++ {
-		cmd := exec.CommandContext(rt.Ctx, cmdArgs[0], cmdArgs[1:]...)
+		cmd := proc.Command(rt.Ctx, cmdArgs[0], cmdArgs[1:]...)
+		cmd.Relay = true
 		cmd.Stdin = rt.Stdin
 		cmd.Stdout = rt.Stdout
 		cmd.Stderr = rt.Stderr

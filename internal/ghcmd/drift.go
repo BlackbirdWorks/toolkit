@@ -9,13 +9,13 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/google/go-github/v83/github"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/ghapi"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -109,7 +109,7 @@ func (c *DriftCmd) collectChanges(rt *runtime.Runtime) ([]driftChange, error) {
 	}
 	if len(c.Paths) > 0 {
 		args := append([]string{"-C", c.Dir, "diff", "--name-only", "HEAD", "--"}, c.Paths...)
-		out, err := exec.CommandContext(rt.Ctx, "git", args...).Output()
+		out, err := proc.Command(rt.Ctx, "git", args...).Output()
 		if err != nil {
 			return nil, fmt.Errorf("git diff: %w", err)
 		}

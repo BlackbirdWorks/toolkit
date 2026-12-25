@@ -5,10 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -64,7 +64,7 @@ func (c *ValidateCmd) Run(rt *runtime.Runtime) error {
 	if goBin == "" {
 		goBin = "go"
 	}
-	cmd := exec.CommandContext(rt.Ctx, goBin, "tool", "pprof", "-top", "-nodecount=1", c.Profile)
+	cmd := proc.Command(rt.Ctx, goBin, "tool", "pprof", "-top", "-nodecount=1", c.Profile)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("validate profile %s via pprof: %w: %s", c.Profile, err, strings.TrimSpace(string(out)))

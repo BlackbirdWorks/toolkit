@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/blackbirdworks/toolkit/internal/release"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func TestPreflightDraftIDAndPublish(t *testing.T) {
@@ -93,7 +94,7 @@ func TestPreflightDraftIDAndPublish(t *testing.T) {
 		dir := t.TempDir()
 		callLog := filepath.Join(dir, "order.log")
 		fakeDocker := filepath.Join(dir, "docker")
-		require.NoError(t, os.WriteFile(fakeDocker, []byte("#!/usr/bin/env bash\necho \"docker $*\" >> "+callLog+"\nexit 0\n"), 0o755))
+		testhelpers.WriteExec(t, fakeDocker, "#!/usr/bin/env bash\necho \"docker $*\" >> "+callLog+"\nexit 0\n")
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

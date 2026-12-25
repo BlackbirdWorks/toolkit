@@ -10,6 +10,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/check"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func TestSBOMCmd(t *testing.T) {
@@ -67,7 +68,7 @@ cat <<'EOF'
 {"linux/amd64":{"SPDX":{"spdxVersion":"SPDX-2.3","packages":[{"name":"axum"},{"name":"serde"},{"name":"tokio"}]}},"linux/arm64":{}}
 EOF
 `
-		require.NoError(t, os.WriteFile(fakeDocker, []byte(script), 0o755))
+		testhelpers.WriteExec(t, fakeDocker, script)
 		rt, stdout, stderr := makeRT("")
 		err := (&check.SBOMCmd{
 			Image:     "ghcr.io/o/app@sha256:abc",

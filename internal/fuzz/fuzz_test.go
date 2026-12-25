@@ -12,6 +12,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/fuzz"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func writeFile(t *testing.T, root, rel, content string) string {
@@ -25,7 +26,7 @@ func writeFile(t *testing.T, root, rel, content string) string {
 func writeFakeScript(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
-	require.NoError(t, os.WriteFile(p, []byte("#!/usr/bin/env bash\n"+body), 0o755))
+	testhelpers.WriteExec(t, p, "#!/usr/bin/env bash\n"+body)
 	return p
 }
 

@@ -4,10 +4,10 @@ package runner
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -47,7 +47,7 @@ func (c *SwapCmd) Run(rt *runtime.Runtime) error {
 			bin = sudoBin
 			fullArgs = append([]string{"-n", name}, args...)
 		}
-		cmd := exec.CommandContext(rt.Ctx, bin, fullArgs...)
+		cmd := proc.Command(rt.Ctx, bin, fullArgs...)
 		cmd.Stdout = rt.Stdout
 		cmd.Stderr = rt.Stderr
 		return cmd.Run()
@@ -129,7 +129,7 @@ func (c *FreeDiskCmd) Run(rt *runtime.Runtime) error {
 			if sudoBin == "" {
 				sudoBin = "sudo"
 			}
-			_ = exec.CommandContext(rt.Ctx, sudoBin, "-n", "rm", "-rf", p).Run()
+			_ = proc.Command(rt.Ctx, sudoBin, "-n", "rm", "-rf", p).Run()
 		} else {
 			_ = os.RemoveAll(p)
 		}
@@ -143,7 +143,7 @@ func (c *FreeDiskCmd) Run(rt *runtime.Runtime) error {
 			if dockerBin == "" {
 				dockerBin = "docker"
 			}
-			_ = exec.CommandContext(rt.Ctx, dockerBin, "image", "prune", "-af").Run()
+			_ = proc.Command(rt.Ctx, dockerBin, "image", "prune", "-af").Run()
 		}
 	}
 	if c.SwapStorage {
@@ -154,8 +154,8 @@ func (c *FreeDiskCmd) Run(rt *runtime.Runtime) error {
 			if sudoBin == "" {
 				sudoBin = "sudo"
 			}
-			_ = exec.CommandContext(rt.Ctx, sudoBin, "-n", "swapoff", "-a").Run()
-			_ = exec.CommandContext(rt.Ctx, sudoBin, "-n", "rm", "-f", "/mnt/swapfile").Run()
+			_ = proc.Command(rt.Ctx, sudoBin, "-n", "swapoff", "-a").Run()
+			_ = proc.Command(rt.Ctx, sudoBin, "-n", "rm", "-f", "/mnt/swapfile").Run()
 		} else {
 			_ = os.Remove("/mnt/swapfile")
 		}

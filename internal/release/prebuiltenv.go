@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -31,7 +31,7 @@ func (c *PrebuiltEnvCmd) Run(rt *runtime.Runtime) error {
 		if err != nil {
 			return fmt.Errorf("find the running binary: %w", err)
 		}
-		target = exe
+		target = onPath(rt, exe)
 	}
 	target, err := filepath.Abs(target)
 	if err != nil {
@@ -39,7 +39,7 @@ func (c *PrebuiltEnvCmd) Run(rt *runtime.Runtime) error {
 	}
 	link := filepath.Join(filepath.Dir(target), importLinkName)
 
-	cmd := exec.CommandContext(rt.Ctx, "git", "-C", c.Dir, "log", "-1", "--format=%ct")
+	cmd := proc.Command(rt.Ctx, "git", "-C", c.Dir, "log", "-1", "--format=%ct")
 	cmd.Stderr = rt.Stderr
 	out, err := cmd.Output()
 	if err != nil {
@@ -70,4 +70,20 @@ func (c *PrebuiltEnvCmd) Run(rt *runtime.Runtime) error {
 	}
 	_, err = fmt.Fprintf(rt.Stdout, "%s -> %s\nSOURCE_DATE_EPOCH=%s\n", link, target, epoch)
 	return err
+}
+
+// onPath is the PATH entry that is the running binary, as `command -v` gives it, else exe. The link must
+// be on PATH, and exe has its symlinks resolved.
+func onPath(rt *runtime.Runtime, exe string) string {
+	running, err := os.Stat(exe)
+	if err != nil {
+		return exe
+	}
+	for _, dir := range filepath.SplitList(gha.Lookup(rt.LookupEnv, "PATH")) {
+		candidate := filepath.Join(dir, "toolkit")
+		if info, statErr := os.Stat(candidate); statErr == nil && os.SameFile(running, info) {
+			return candidate
+		}
+	}
+	return exe
 }

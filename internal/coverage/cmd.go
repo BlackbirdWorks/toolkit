@@ -5,11 +5,11 @@ package coverage
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -118,7 +118,7 @@ func (c *CheckHeadCmd) Run(rt *runtime.Runtime) error {
 }
 
 func gitRevParse(rt *runtime.Runtime, dir, rev string) (string, error) {
-	cmd := exec.CommandContext(rt.Ctx, "git", "-C", dir, "rev-parse", rev)
+	cmd := proc.Command(rt.Ctx, "git", "-C", dir, "rev-parse", rev)
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err

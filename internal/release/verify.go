@@ -20,6 +20,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/ghapi"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -139,7 +140,7 @@ func (c *VerifyFilesCmd) Run(rt *runtime.Runtime) error {
 	}
 
 	bundlePath := filepath.Join(dir, "checksums.txt.sigstore.json")
-	cosignCmd := exec.CommandContext(rt.Ctx, c.Cosign, "verify-blob", csPath,
+	cosignCmd := proc.Command(rt.Ctx, c.Cosign, "verify-blob", csPath,
 		"--bundle", bundlePath,
 		"--certificate-oidc-issuer", c.Issuer,
 		"--certificate-identity", c.Identity,
@@ -158,7 +159,7 @@ func (c *VerifyFilesCmd) Run(rt *runtime.Runtime) error {
 			"--source-ref", c.SourceRef,
 			"--source-digest", c.SourceDigest,
 		}
-		if out, err := exec.CommandContext(rt.Ctx, c.GH, ghArgs...).CombinedOutput(); err != nil {
+		if out, err := proc.Command(rt.Ctx, c.GH, ghArgs...).CombinedOutput(); err != nil {
 			return fmt.Errorf("no valid provenance attestation for %s: %w: %s", name, err, quoteOutput("gh", out))
 		}
 	}
@@ -249,7 +250,7 @@ func (c *VerifyImagesCmd) Run(rt *runtime.Runtime) error {
 		ref := img.Name + "@" + img.Digest
 		_, _ = fmt.Fprintf(rt.Stdout, "== %s\n", ref)
 
-		if err := runReporting(rt, "cosign", exec.CommandContext(rt.Ctx, c.Cosign, "verify", ref,
+		if err := runReporting(rt, "cosign", proc.Command(rt.Ctx, c.Cosign, "verify", ref,
 			"--certificate-oidc-issuer", c.Issuer,
 			"--certificate-identity", c.Identity,
 		)); err != nil {
@@ -257,7 +258,7 @@ func (c *VerifyImagesCmd) Run(rt *runtime.Runtime) error {
 			failed = true
 		}
 
-		if err := runReporting(rt, "gh", exec.CommandContext(rt.Ctx, c.GH, "attestation", "verify", "oci://"+ref,
+		if err := runReporting(rt, "gh", proc.Command(rt.Ctx, c.GH, "attestation", "verify", "oci://"+ref,
 			"--repo", c.Repo,
 			"--cert-identity", c.Identity,
 			"--cert-oidc-issuer", c.Issuer,
@@ -269,7 +270,7 @@ func (c *VerifyImagesCmd) Run(rt *runtime.Runtime) error {
 		}
 
 		var inspOut bytes.Buffer
-		inspect := exec.CommandContext(rt.Ctx, c.Docker, "buildx", "imagetools", "inspect", ref, "--raw")
+		inspect := proc.Command(rt.Ctx, c.Docker, "buildx", "imagetools", "inspect", ref, "--raw")
 		inspect.Stdout = &inspOut
 		if inspErr := runReporting(rt, "docker", inspect); inspErr != nil {
 			gha.ErrorAnnotation(rt.Stderr, "", fmt.Sprintf("could not inspect image index %s", ref))
@@ -308,7 +309,7 @@ func quoteOutput(tool string, out []byte) string {
 }
 
 // runReporting runs cmd and, when it fails, writes the end of its stderr to the log.
-func runReporting(rt *runtime.Runtime, tool string, cmd *exec.Cmd) error {
+func runReporting(rt *runtime.Runtime, tool string, cmd *proc.Cmd) error {
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	err := cmd.Run()
@@ -357,7 +358,7 @@ func verifyIndexPlatforms(raw []byte, want []string) error {
 }
 
 func checkMinGHVersion(rt *runtime.Runtime, ghBin, minVer string) error {
-	out, err := exec.CommandContext(rt.Ctx, ghBin, "--version").Output()
+	out, err := proc.Command(rt.Ctx, ghBin, "--version").Output()
 	if err != nil {
 		return fmt.Errorf("run gh --version: %w", err)
 	}

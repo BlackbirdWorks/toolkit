@@ -2,7 +2,6 @@ package cli_test
 
 import (
 	"encoding/base64"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -11,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 // TestMainBinary runs the built binary so each row owns its environment.
@@ -23,7 +24,7 @@ func TestMainBinary(t *testing.T) {
 	bin := filepath.Join(dir, "toolkit")
 	out, err := exec.Command("go", "build", "-o", bin, "github.com/blackbirdworks/toolkit/cmd/toolkit").CombinedOutput()
 	require.NoError(t, err, "%s", out)
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\necho 'gh version 2.0.0'\n"), 0o755))
+	testhelpers.WriteExec(t, filepath.Join(dir, "gh"), "#!/bin/sh\necho 'gh version 2.0.0'\n")
 
 	decoded, err := base64.StdEncoding.DecodeString("bm90LWEtcmVhbC1zZWNyZXQtdmFsdWU=")
 	require.NoError(t, err)

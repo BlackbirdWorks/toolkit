@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
+
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 const fakeCurl = `#!/usr/bin/env bash
@@ -112,7 +114,7 @@ func TestInstallAction(t *testing.T) {
 			for file, data := range files {
 				full := filepath.Join(dir, file)
 				require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
-				require.NoError(t, os.WriteFile(full, data, 0o755))
+				testhelpers.WriteExec(t, full, string(data))
 			}
 			output := filepath.Join(dir, "output")
 

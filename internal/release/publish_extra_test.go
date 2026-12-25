@@ -3,7 +3,6 @@ package release_test
 import (
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/blackbirdworks/toolkit/internal/release"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func TestPreflightDraftIDAndPublish_ExtraPaths(t *testing.T) {
@@ -58,8 +58,8 @@ func TestPreflightDraftIDAndPublish_ExtraPaths(t *testing.T) {
 		dir := t.TempDir()
 		okDocker := filepath.Join(dir, "okdocker")
 		failDocker := filepath.Join(dir, "faildocker")
-		require.NoError(t, os.WriteFile(okDocker, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755))
-		require.NoError(t, os.WriteFile(failDocker, []byte("#!/usr/bin/env bash\nexit 1\n"), 0o755))
+		testhelpers.WriteExec(t, okDocker, "#!/usr/bin/env bash\nexit 0\n")
+		testhelpers.WriteExec(t, failDocker, "#!/usr/bin/env bash\nexit 1\n")
 
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

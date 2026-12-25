@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/ghapi"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -46,7 +46,7 @@ type TrimCmd struct {
 func (c *TrimCmd) Run(rt *runtime.Runtime) error {
 	cacheDir := c.Dir
 	if cacheDir == "" {
-		cmd := exec.CommandContext(rt.Ctx, "go", "env", "GOCACHE")
+		cmd := proc.Command(rt.Ctx, "go", "env", "GOCACHE")
 		out, err := cmd.Output()
 		if err != nil {
 			return fmt.Errorf("resolve GOCACHE: %w", err)

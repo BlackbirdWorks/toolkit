@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/blackbirdworks/toolkit/internal/release"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func TestVerifyFilesAndImages_ExtraPaths(t *testing.T) {
@@ -23,10 +24,10 @@ func TestVerifyFilesAndImages_ExtraPaths(t *testing.T) {
 	failBin := filepath.Join(dir, "fail")
 	badGH := filepath.Join(dir, "badgh")
 	badJSONDocker := filepath.Join(dir, "baddocker")
-	require.NoError(t, os.WriteFile(okBin, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755))
-	require.NoError(t, os.WriteFile(failBin, []byte("#!/usr/bin/env bash\nexit 1\n"), 0o755))
-	require.NoError(t, os.WriteFile(badGH, []byte("#!/usr/bin/env bash\necho 'not-a-version'\n"), 0o755))
-	require.NoError(t, os.WriteFile(badJSONDocker, []byte("#!/usr/bin/env bash\necho '{bad'\n"), 0o755))
+	testhelpers.WriteExec(t, okBin, "#!/usr/bin/env bash\nexit 0\n")
+	testhelpers.WriteExec(t, failBin, "#!/usr/bin/env bash\nexit 1\n")
+	testhelpers.WriteExec(t, badGH, "#!/usr/bin/env bash\necho 'not-a-version'\n")
+	testhelpers.WriteExec(t, badJSONDocker, "#!/usr/bin/env bash\necho '{bad'\n")
 
 	a1 := []byte("archive-1")
 	s1 := sha256.Sum256(a1)
@@ -191,7 +192,9 @@ func TestVerifyFilesAndImages_ExtraPaths(t *testing.T) {
 
 		// Check two-part min-gh-version and non-numeric min-gh-version.
 		v25 := filepath.Join(dir, "gh25")
-		require.NoError(t, os.WriteFile(v25, []byte("#!/usr/bin/env bash\nif [[ \"$1\" == --version ]]; then echo 'gh version 2.50 (2025-01-01)'; fi\nexit 0\n"), 0o755))
+		testhelpers.WriteExec(t, v25, "#!/usr/bin/env bash\n"+
+			"if [[ \"$1\" == --version ]]; then echo 'gh version 2.50 (2025-01-01)'; fi\n"+
+			"exit 0\n")
 		require.NoError(t, (&release.VerifyFilesCmd{
 			Repo: "o/r", ReleaseID: 50, Identity: "i", Issuer: "is", SourceDigest: "d",
 			MinGHVersion: "2.50", Cosign: okBin, GH: v25, APIURL: redirSrv.URL,

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -14,10 +13,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
-
-const defaultStopTimeout = 90 * time.Second
 
 // Workload is the training workload file. The run command starts the binary under test, sends it the
 // requests, stops it so that the profile is written, and fails when an answer is wrong.
@@ -111,17 +109,12 @@ func (r workloadRun) run(rt *runtime.Runtime) error {
 		for k, v := range extra {
 			env[k] = v
 		}
-		cmd := exec.CommandContext(rt.Ctx, args[0], args[1:]...)
+		cmd := proc.Command(rt.Ctx, args[0], args[1:]...)
 		cmd.Dir = rootAbs
 		cmd.Env = replaceEnv(os.Environ(), env)
 		cmd.Stdout = r.out
 		cmd.Stderr = r.errOut
-		cmd.WaitDelay = r.stopTimeout
-		if cmd.WaitDelay <= 0 {
-			cmd.WaitDelay = defaultStopTimeout
-		}
-		ownGroup(cmd)
-		defer killGroup(cmd)
+		cmd.StopTimeout, cmd.Reap = r.stopTimeout, true
 		err := cmd.Run()
 		if ctxErr := rt.Ctx.Err(); ctxErr != nil {
 			return ctxErr
@@ -140,14 +133,23 @@ func (r workloadRun) run(rt *runtime.Runtime) error {
 	return nil
 }
 
-func (w Workload) rows(output string) ([]string, error) {
+// loadMeasured loads a workload whose rows can be reported.
+func loadMeasured(path string) (Workload, *regexp.Regexp, error) {
+	w, err := loadWorkload(path)
+	if err != nil {
+		return w, nil, err
+	}
 	if w.Rows == "" {
-		return nil, errors.New("the workload file names no rows to report")
+		return w, nil, errors.New("the workload file names no rows to report")
 	}
 	re, err := regexp.Compile(w.Rows)
 	if err != nil {
-		return nil, fmt.Errorf("rows: %w", err)
+		return w, nil, fmt.Errorf("rows: %w", err)
 	}
+	return w, re, nil
+}
+
+func (w Workload) rows(re *regexp.Regexp, output string) ([]string, error) {
 	var rows []string
 	for _, ln := range splitLines(output) {
 		if re.MatchString(ln) {

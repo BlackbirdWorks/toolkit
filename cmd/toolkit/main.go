@@ -7,6 +7,7 @@ import (
 	"syscall"
 
 	"github.com/blackbirdworks/toolkit/internal/cli"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 )
 
 var (
@@ -16,8 +17,9 @@ var (
 )
 
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	context.AfterFunc(ctx, stop)
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	ctx, stop := proc.NotifyContext(context.Background(), signals, func() { signal.Stop(signals) })
 
 	code := cli.Main(
 		ctx,

@@ -14,8 +14,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -32,6 +34,8 @@ type SoftCmd struct {
 	Title   string   `default:"PGO" help:"Warning annotation title to capture from output." name:"title"`
 	Log     string   `help:"Also write the command's stdout to this file (as with tee)." name:"log"`
 	Command []string `arg:"" help:"Command and arguments to execute (use -- before flags)." passthrough:"partial"`
+	// a toolkit command below has its own --stop-timeout for its own children
+	StopTimeout time.Duration `default:"90s" help:"Wait after an interrupt before terminating the command." name:"stop-timeout"`
 }
 
 // Run executes the command, captures warning/error cause, and returns the command exit code.
@@ -50,20 +54,22 @@ func (c *SoftCmd) Run(rt *runtime.Runtime) error {
 
 	var buf bytes.Buffer
 	mw := io.MultiWriter(rt.Stdout, &buf)
-	cmd := exec.CommandContext(rt.Ctx, cmdArgs[0], cmdArgs[1:]...)
+	cmd := proc.Command(rt.Ctx, cmdArgs[0], cmdArgs[1:]...)
+	cmd.Relay, cmd.StopTimeout = true, c.StopTimeout
 	cmd.Stdin = rt.Stdin
 	cmd.Stdout = mw
 	cmd.Stderr = mw
 	if c.Log != "" {
-		f, ferr := os.Create(c.Log)
-		if ferr != nil {
-			return fmt.Errorf("create --log: %w", ferr)
+		// as with tee, a log that cannot be written does not stop the command
+		if f, ferr := os.Create(c.Log); ferr != nil {
+			_, _ = fmt.Fprintf(rt.Stdout, "::warning title=%s::--log is not written: %v\n", title, ferr)
+		} else {
+			defer func() { _ = f.Close() }()
+			// two writers mean two copying goroutines: they share the capture behind one lock
+			shared := &lockedWriter{w: mw}
+			cmd.Stdout = io.MultiWriter(shared, f)
+			cmd.Stderr = shared
 		}
-		defer func() { _ = f.Close() }()
-		// two writers mean two copying goroutines: they share the capture behind one lock
-		shared := &lockedWriter{w: mw}
-		cmd.Stdout = io.MultiWriter(shared, f)
-		cmd.Stderr = shared
 	}
 	err := cmd.Run()
 

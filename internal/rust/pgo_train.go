@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	goruntime "runtime"
+	"regexp"
 	"time"
 
 	"github.com/blackbirdworks/toolkit/internal/runtime"
@@ -105,7 +105,7 @@ func (c *ProfileCmd) Run(rt *runtime.Runtime) error {
 	err = (&InstrumentCmd{
 		Target: target, Package: c.Package, Binary: c.Binary, Out: instrumented, Builder: c.Builder,
 		Auditable: c.Auditable, RemapPaths: c.RemapPaths, Dir: c.Dir, TargetDir: c.TargetDir,
-		Cargo: c.Cargo, Rustc: c.Rustc,
+		Cargo: c.Cargo, Rustc: c.Rustc, StopTimeout: c.StopTimeout,
 	}).Run(rt)
 	if err != nil {
 		return err
@@ -169,8 +169,23 @@ func (c *MeasureCmd) Run(rt *runtime.Runtime) error {
 		notePGO(rt, machine+": plain against PGO not measured, there is no pair of binaries")
 		return nil
 	}
+	// a bad workload file is found before the workload runs for minutes
+	if w, rowsRe, loadErr := loadMeasured(c.Workload); loadErr != nil {
+		notePGO(rt, fmt.Sprintf("%s: not measured, %v", machine, loadErr))
+	} else {
+		c.measurePair(rt, w, rowsRe, plain, optimised)
+	}
+	return nil
+}
+
+func (c *MeasureCmd) measurePair(rt *runtime.Runtime, w Workload, rowsRe *regexp.Regexp, plain, optimised string) {
+	machine := machineName()
 	for _, m := range []struct{ label, binary string }{{"plain", plain}, {"PGO", optimised}} {
-		rows, out, err := c.measure(rt, m.binary)
+		rows, out, err := c.measure(rt, w, rowsRe, m.binary)
+		if rt.Ctx.Err() != nil {
+			notePGO(rt, machine+": plain against PGO not measured, cancelled")
+			return
+		}
 		if err != nil {
 			lines := splitLines(out)
 			for _, ln := range lines[max(0, len(lines)-measureTail):] {
@@ -185,16 +200,13 @@ func (c *MeasureCmd) Run(rt *runtime.Runtime) error {
 			notePGO(rt, fmt.Sprintf("%s %s: %s", machine, m.label, row))
 		}
 	}
-	return nil
 }
 
-func (c *MeasureCmd) measure(rt *runtime.Runtime, binary string) ([]string, string, error) {
-	w, err := loadWorkload(c.Workload)
-	if err != nil {
-		return nil, "", err
-	}
+func (c *MeasureCmd) measure(
+	rt *runtime.Runtime, w Workload, rowsRe *regexp.Regexp, binary string,
+) ([]string, string, error) {
 	var out bytes.Buffer
-	err = workloadRun{
+	err := workloadRun{
 		file: c.Workload, binary: binary, dir: c.Dir, targetDir: c.TargetDir, stopTimeout: c.StopTimeout,
 		// the workload's own summary lines are not part of the report
 		env: map[string]string{"GITHUB_STEP_SUMMARY": ""},
@@ -203,7 +215,7 @@ func (c *MeasureCmd) measure(rt *runtime.Runtime, binary string) ([]string, stri
 	if err != nil {
 		return nil, out.String(), err
 	}
-	rows, err := w.rows(out.String())
+	rows, err := w.rows(rowsRe, out.String())
 	return rows, out.String(), err
 }
 
@@ -217,16 +229,4 @@ func nonEmptyFile(path string) string {
 		return ""
 	}
 	return abs
-}
-
-// machineName is what `uname -m` prints on the release runners.
-func machineName() string {
-	switch goruntime.GOARCH {
-	case "amd64":
-		return "x86_64"
-	case "arm64":
-		return "aarch64"
-	default:
-		return goruntime.GOARCH
-	}
 }

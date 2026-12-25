@@ -5,7 +5,6 @@ package ghcmd
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -13,6 +12,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/ghapi"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -307,11 +307,11 @@ func (c *SetupGoEnvCmd) trySudoPrepare(rt *runtime.Runtime, base string, subdirs
 		targets = append(targets, filepath.Join(base, sub))
 	}
 	mkdirArgs := append([]string{"-n", "mkdir", "-p"}, targets...)
-	if err := exec.CommandContext(rt.Ctx, sudoBin, mkdirArgs...).Run(); err != nil {
+	if err := proc.Command(rt.Ctx, sudoBin, mkdirArgs...).Run(); err != nil {
 		return false
 	}
 	chownArgs := append([]string{"-n", "chown", fmt.Sprintf("%d:%d", uid, gid)}, targets...)
-	if err := exec.CommandContext(rt.Ctx, sudoBin, chownArgs...).Run(); err != nil {
+	if err := proc.Command(rt.Ctx, sudoBin, chownArgs...).Run(); err != nil {
 		return false
 	}
 	for _, t := range targets {

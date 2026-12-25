@@ -6,13 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -44,6 +45,8 @@ type InstrumentCmd struct {
 	TargetDir  string `env:"CARGO_TARGET_DIR" help:"Cargo target directory (default: <dir>/target)." name:"target-dir"`
 	Cargo      string `default:"cargo" env:"CARGO" help:"Path to cargo executable." name:"cargo"`
 	Rustc      string `default:"rustc" env:"RUSTC" help:"Path to rustc executable." name:"rustc"`
+
+	StopTimeout time.Duration `default:"90s" help:"Wait after an interrupt before killing cargo." name:"stop-timeout"`
 }
 
 // Run builds the instrumented binary and installs it to --out with mode 0755 on success.
@@ -80,7 +83,8 @@ func (c *InstrumentCmd) Run(rt *runtime.Runtime) error {
 	}
 
 	args := cargoBuildArgs(c.Builder, c.Auditable, c.Target, c.Package)
-	cmd := exec.CommandContext(rt.Ctx, c.Cargo, args...)
+	cmd := proc.Command(rt.Ctx, c.Cargo, args...)
+	cmd.StopTimeout = c.StopTimeout
 	cmd.Dir = rootAbs
 	cmd.Env = replaceEnv(os.Environ(), map[string]string{
 		"RUSTFLAGS":        rustflags,
@@ -141,7 +145,7 @@ func (c *MergeCmd) Run(rt *runtime.Runtime) error {
 	}
 	tmpOut := c.Out + ".tmp"
 	args := append([]string{"merge", "-o", tmpOut}, profraws...)
-	cmd := exec.CommandContext(rt.Ctx, profBin, args...)
+	cmd := proc.Command(rt.Ctx, profBin, args...)
 	cmd.Stdout = rt.Stdout
 	cmd.Stderr = rt.Stderr
 	if err := cmd.Run(); err != nil {
@@ -234,7 +238,8 @@ func (c *BuildCmd) Run(rt *runtime.Runtime) error {
 
 	var logBuf bytes.Buffer
 	args := cargoBuildArgs(c.Builder, c.Auditable, target, c.Package)
-	cmd := exec.CommandContext(rt.Ctx, c.Cargo, args...)
+	cmd := proc.Command(rt.Ctx, c.Cargo, args...)
+	cmd.StopTimeout = c.StopTimeout
 	cmd.Dir = rootAbs
 	cmd.Env = replaceEnv(os.Environ(), map[string]string{
 		"RUSTFLAGS":        rustflags,
@@ -331,6 +336,15 @@ func (c *AdoptCmd) Run(rt *runtime.Runtime) error {
 		}
 	}
 
+	// a wrong --prebuilt, --name or --triple must not pass as "nothing to adopt"
+	if !slices.ContainsFunc(triples, func(triple string) bool {
+		_, err := os.Stat(filepath.Join(c.Prebuilt, triple, c.Name))
+		return err == nil
+	}) {
+		return usageError(
+			"no plain binary %q under --prebuilt %s for %s", c.Name, c.Prebuilt, strings.Join(triples, ", "))
+	}
+
 	for _, triple := range triples {
 		dst := filepath.Join(c.Prebuilt, triple, c.Name)
 		if _, err := os.Stat(dst); err != nil {
@@ -349,6 +363,10 @@ func (c *AdoptCmd) Run(rt *runtime.Runtime) error {
 		}
 	}
 	return nil
+}
+
+func usageError(format string, args ...any) error {
+	return &runtime.ExitError{Code: runtime.ExitUsage, Err: fmt.Errorf(format, args...)}
 }
 
 func cargoBuildArgs(builder string, auditable bool, target, pkg string) []string {
@@ -393,7 +411,7 @@ func rustcHostTriple(rt *runtime.Runtime, rustcBin string) (string, error) {
 	if rustcBin == "" {
 		rustcBin = "rustc"
 	}
-	out, err := exec.CommandContext(rt.Ctx, rustcBin, "-vV").Output()
+	out, err := proc.Command(rt.Ctx, rustcBin, "-vV").Output()
 	if err != nil {
 		return "", fmt.Errorf("detect rust host triple: %w", err)
 	}
@@ -410,7 +428,7 @@ func rustcSysroot(rt *runtime.Runtime, rustcBin string) (string, error) {
 	if rustcBin == "" {
 		rustcBin = "rustc"
 	}
-	out, err := exec.CommandContext(rt.Ctx, rustcBin, "--print", "sysroot").Output()
+	out, err := proc.Command(rt.Ctx, rustcBin, "--print", "sysroot").Output()
 	if err != nil {
 		return "", fmt.Errorf("detect rustc sysroot: %w", err)
 	}

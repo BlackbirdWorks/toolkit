@@ -9,7 +9,6 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -18,6 +17,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -239,7 +239,7 @@ func buildGroupPlan(rt *runtime.Runtime, cfg *resolvedGroupCfg) (*groupPlan, err
 	if err != nil {
 		return nil, err
 	}
-	modCmd := exec.CommandContext(rt.Ctx, "go", "list", "-m", "-f", "{{.Path}}")
+	modCmd := proc.Command(rt.Ctx, "go", "list", "-m", "-f", "{{.Path}}")
 	modCmd.Dir = dirAbs
 	modCmd.Env = append(os.Environ(), "GOWORK=off")
 	modOut, err := modCmd.Output()
@@ -309,7 +309,7 @@ func buildGroupPlan(rt *runtime.Runtime, cfg *resolvedGroupCfg) (*groupPlan, err
 }
 
 func goListImportPaths(rt *runtime.Runtime, dirAbs string) ([]string, error) {
-	cmd := exec.CommandContext(rt.Ctx, "go", "list", "./...")
+	cmd := proc.Command(rt.Ctx, "go", "list", "./...")
 	cmd.Dir = dirAbs
 	out, err := cmd.Output()
 	if err != nil {
@@ -387,7 +387,7 @@ func listTestFiles(rt *runtime.Runtime, dirAbs, tag string) (map[string]pkgTestF
 	}
 	args = append(args, "-f", `{{.ImportPath}}|{{.Dir}}|{{join .TestGoFiles ","}},{{join .XTestGoFiles ","}}`, "./...")
 
-	cmd := exec.CommandContext(rt.Ctx, "go", args...)
+	cmd := proc.Command(rt.Ctx, "go", args...)
 	cmd.Dir = dirAbs
 	out, err := cmd.Output()
 	if err != nil {

@@ -36,28 +36,47 @@ func (c *NotesFooterCmd) Run(rt *runtime.Runtime) error {
 	files = slices.Compact(files)
 
 	var body strings.Builder
+	used := 0
 	for _, f := range files {
 		data, err := os.ReadFile(f)
 		if err != nil {
-			return fmt.Errorf("read report: %w", err)
+			// a report never gates a release
+			_, _ = fmt.Fprintf(rt.Stdout, "::warning::report not used: %v\n", err)
+			continue
 		}
+		used++
 		body.Write(data)
 		if len(data) > 0 && data[len(data)-1] != '\n' {
 			body.WriteByte('\n')
 		}
 	}
 	text := body.String()
-	if len(files) == 0 {
+	if used == 0 {
 		text = c.Empty + "\n"
 	}
 	out := "### " + c.Title + "\n"
 	if c.Note != "" {
 		out += c.Note + "\n"
 	}
-	out += "```\n" + text + "```\n"
+	fence := fenceFor(text)
+	out += fence + "\n" + text + fence + "\n"
 	if err := os.WriteFile(c.Out, []byte(out), 0o644); err != nil {
 		return fmt.Errorf("write footer: %w", err)
 	}
-	_, err := fmt.Fprintf(rt.Stdout, "%d report files used\n", len(files))
+	_, err := fmt.Fprintf(rt.Stdout, "%d report files used\n", used)
 	return err
+}
+
+// fenceFor is a code fence that nothing in text can close.
+func fenceFor(text string) string {
+	longest, run := 0, 0
+	for _, r := range text {
+		if r != '`' {
+			run = 0
+			continue
+		}
+		run++
+		longest = max(longest, run)
+	}
+	return strings.Repeat("`", max(3, longest+1))
 }

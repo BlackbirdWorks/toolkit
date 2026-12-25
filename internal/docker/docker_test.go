@@ -16,6 +16,7 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/docker"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func newRuntime(ctx context.Context) (*runtime.Runtime, *bytes.Buffer, *bytes.Buffer) {
@@ -35,7 +36,7 @@ func newRuntime(ctx context.Context) (*runtime.Runtime, *bytes.Buffer, *bytes.Bu
 func writeFakeScript(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	bin := filepath.Join(dir, name)
-	require.NoError(t, os.WriteFile(bin, []byte("#!/usr/bin/env bash\n"+body), 0o755))
+	testhelpers.WriteExec(t, bin, "#!/usr/bin/env bash\n"+body)
 	return bin
 }
 

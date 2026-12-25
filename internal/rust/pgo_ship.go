@@ -64,10 +64,29 @@ func (c *ShipCmd) Run(rt *runtime.Runtime) error {
 
 	native, cross := stripGlibc(c.NativeTarget), stripGlibc(c.CrossTarget)
 
+	// wrong flags fail now: falling back to plain is only for an optimisation that failed
+	for _, triple := range []string{native, cross} {
+		if plain := filepath.Join(prebuilt, triple, name); nonEmptyFile(plain) == "" {
+			return usageError("no plain binary at %s: check --prebuilt, --binary and the target triples", plain)
+		}
+	}
+	if _, loadErr := loadWorkload(c.Workload); loadErr != nil {
+		return usageError("%w", loadErr)
+	}
+
 	// native
 	nativeOut := filepath.Join(work, native, name)
 	nativeData := filepath.Join(work, "native.profdata")
 	c.attempt(rt, native, func(sub *runtime.Runtime) error {
+		// the adopted binary has to run here first, so another triple is not adopted
+		host, hostErr := rustcHostTriple(sub, c.Rustc)
+		if hostErr != nil {
+			return hostErr
+		}
+		if host != native {
+			return fmt.Errorf(
+				"--native-target %s is not this machine (%s), so the binary cannot be checked", native, host)
+		}
 		profileErr := (&ProfileCmd{
 			Target: c.NativeTarget, Package: c.Package, Binary: name, Out: nativeData, Workload: c.Workload,
 			Builder: c.Builder, Auditable: c.Auditable, RemapPaths: c.RemapPaths, Dir: c.Dir,
@@ -115,13 +134,11 @@ func (c *ShipCmd) Run(rt *runtime.Runtime) error {
 	})
 	if nonEmptyFile(crossOut) != "" {
 		dst := filepath.Join(unchecked, cross, name)
-		err = runtime.CopyFile(crossOut, dst, 0o755)
-		if err == nil {
-			// for the numbers of measure; it never ships from here
-			err = runtime.CopyFile(filepath.Join(prebuilt, cross, name), dst+"-plain", 0o755)
-		}
-		if err != nil {
+		if err = runtime.CopyFile(crossOut, dst, 0o755); err != nil {
 			warnPGO(rt, fmt.Sprintf("%s: the optimised binary was not kept for its check (%v)", cross, err))
+		} else if err = runtime.CopyFile(filepath.Join(prebuilt, cross, name), dst+"-plain", 0o755); err != nil {
+			// for the numbers of measure; it never ships from here
+			notePGO(rt, fmt.Sprintf("%s: the plain binary was not kept beside the optimised one (%v)", cross, err))
 		}
 	}
 	return rt.Ctx.Err()
@@ -143,15 +160,20 @@ func (c *ShipCmd) attempt(rt *runtime.Runtime, triple string, fn func(*runtime.R
 	sub.Stdout = io.MultiWriter(rt.Stdout, log)
 	sub.Stderr = io.MultiWriter(rt.Stderr, log)
 	if err := fn(&sub); err != nil {
+		// the command's own reason comes before ours, which is only "exit status N"
+		reason := why(log.String())
+		if reason == "" {
+			reason = err.Error()
+		}
 		_, _ = fmt.Fprintln(sub.Stderr, err)
-		warnPGO(rt, fmt.Sprintf("%s: the profile-optimised build failed: %s", triple, why(log.String())))
+		warnPGO(rt, fmt.Sprintf("%s: the profile-optimised build failed: %s", triple, reason))
 	}
 }
 
-// why is the first error line of log, else its last non-empty line.
+// why is the first error line of log, else its last non-empty line, else "".
 func why(log string) string {
 	errLine := regexp.MustCompile(`^(error|::error::)`)
-	last := "no output"
+	last := ""
 	for _, ln := range splitLines(log) {
 		if errLine.MatchString(ln) {
 			return strings.TrimPrefix(ln, "::error::")

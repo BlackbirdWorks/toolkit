@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -15,6 +14,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -123,7 +123,7 @@ func listPackages(rt *runtime.Runtime, dirAbs, tags string, patterns []string) (
 	args = append(args, "-f", "{{.ImportPath}}|{{.Dir}}")
 	args = append(args, patterns...)
 
-	cmd := exec.CommandContext(rt.Ctx, "go", args...)
+	cmd := proc.Command(rt.Ctx, "go", args...)
 	cmd.Dir = dirAbs
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

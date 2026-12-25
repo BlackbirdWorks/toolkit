@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/blackbirdworks/toolkit/internal/release"
+	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
 func TestVerifyFilesAndImages(t *testing.T) {
@@ -22,11 +23,13 @@ func TestVerifyFilesAndImages(t *testing.T) {
 	fakeCosign := filepath.Join(dir, "cosign")
 	fakeGH := filepath.Join(dir, "gh")
 	fakeDocker := filepath.Join(dir, "docker")
-	require.NoError(t, os.WriteFile(fakeCosign, []byte("#!/usr/bin/env bash\nexit 0\n"), 0o755))
-	require.NoError(t, os.WriteFile(fakeGH, []byte("#!/usr/bin/env bash\nif [[ \"$1\" == --version ]]; then echo 'gh version 2.65.0 (2025-01-01)'; fi\nexit 0\n"), 0o755))
-	require.NoError(t, os.WriteFile(fakeDocker, []byte(`#!/usr/bin/env bash
+	testhelpers.WriteExec(t, fakeCosign, "#!/usr/bin/env bash\nexit 0\n")
+	testhelpers.WriteExec(t, fakeGH, "#!/usr/bin/env bash\n"+
+		"if [[ \"$1\" == --version ]]; then echo 'gh version 2.65.0 (2025-01-01)'; fi\n"+
+		"exit 0\n")
+	testhelpers.WriteExec(t, fakeDocker, `#!/usr/bin/env bash
 echo '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}'
-`), 0o755))
+`)
 
 	a1 := []byte("archive-amd64")
 	a2 := []byte("archive-arm64")
