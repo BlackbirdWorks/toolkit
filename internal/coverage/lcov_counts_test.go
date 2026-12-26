@@ -91,18 +91,30 @@ func TestLCOVMergeCounts(t *testing.T) {
 func TestLCOVReportSaturatedCounts(t *testing.T) {
 	t.Parallel()
 
+	const covered = "SF:a.rs\nDA:1,18446744073709551615\nLF:1\nLH:1\nend_of_record\n"
+
 	tests := []struct {
-		name  string
-		input string
+		name       string
+		input      string
+		wantMerged string
+		wantErr    string
 	}{
 		{
-			name:  "saturated count is covered",
-			input: "SF:a.rs\nDA:1,18446744073709551615\nend_of_record\n",
+			name:       "saturated count is covered",
+			input:      "SF:a.rs\nDA:1,18446744073709551615\nend_of_record\n",
+			wantMerged: covered,
 		},
 		{
 			name: "paths that normalize to one file stop at the maximum",
 			input: "SF:a.rs\nDA:1,18446744073709551615\nend_of_record\n" +
 				"SF:./a.rs\nDA:1,1\nend_of_record\n",
+			wantMerged: covered,
+		},
+		{
+			name:       "uncovered line beside a saturated one fails the minimum",
+			input:      "SF:a.rs\nDA:1,18446744073709551615\nDA:2,0\nend_of_record\n",
+			wantMerged: "SF:a.rs\nDA:1,18446744073709551615\nDA:2,0\nLF:2\nLH:1\nend_of_record\n",
+			wantErr:    "below minimum",
 		},
 	}
 
@@ -122,12 +134,16 @@ func TestLCOVReportSaturatedCounts(t *testing.T) {
 				Merged:   merged,
 				MinLine:  &minLine,
 			}).Run(rt)
-			require.NoError(t, err)
-			assert.Contains(t, stdout.String(), "100.0")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+			} else {
+				require.NoError(t, err)
+				assert.Contains(t, stdout.String(), "100.0")
+			}
 
 			data, err := os.ReadFile(merged)
 			require.NoError(t, err)
-			assert.Equal(t, "SF:a.rs\nDA:1,18446744073709551615\nLF:1\nLH:1\nend_of_record\n", string(data))
+			assert.Equal(t, tt.wantMerged, string(data))
 		})
 	}
 }
