@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -217,17 +218,19 @@ func (c *MeasureCmd) measurePair(rt *runtime.Runtime, w Workload, rowsRe *regexp
 func (c *MeasureCmd) measure(
 	rt *runtime.Runtime, w Workload, rowsRe *regexp.Regexp, binary string,
 ) ([]string, string, error) {
-	var out bytes.Buffer
+	var stdout bytes.Buffer
+	out := &lockedBuffer{}
 	err := workloadRun{
 		file: c.Workload, binary: binary, dir: c.Dir, targetDir: c.TargetDir, stopTimeout: c.StopTimeout,
 		// the workload's own summary lines are not part of the report
 		env: map[string]string{"GITHUB_STEP_SUMMARY": ""},
-		out: &out, errOut: &out,
+		// stderr is kept for the failure tail only: rows are read from stdout
+		out: io.MultiWriter(&stdout, out), errOut: out,
 	}.run(rt)
 	if err != nil {
 		return nil, out.String(), err
 	}
-	rows, err := w.rows(rowsRe, out.String())
+	rows, err := w.rows(rowsRe, stdout.String())
 	return rows, out.String(), err
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -52,7 +53,28 @@ func loadWorkload(path string) (Workload, error) {
 			return w, fmt.Errorf("workload %s: empty prepare command", path)
 		}
 	}
+	if err := checkPlaceholders(w); err != nil {
+		return w, fmt.Errorf("workload %s: %w", path, err)
+	}
 	return w, nil
+}
+
+var placeholderRe = regexp.MustCompile(`\{[A-Za-z_][A-Za-z0-9_]*\}`)
+
+func checkPlaceholders(w Workload) error {
+	known := []string{"{binary}", "{work}", "{target_dir}"}
+	texts := slices.Concat(w.Run, slices.Concat(w.Prepare...))
+	for _, v := range w.Env {
+		texts = append(texts, v)
+	}
+	for _, text := range texts {
+		for _, ph := range placeholderRe.FindAllString(text, -1) {
+			if !slices.Contains(known, ph) {
+				return fmt.Errorf("unknown placeholder %s (known: %s)", ph, strings.Join(known, " "))
+			}
+		}
+	}
+	return nil
 }
 
 // workloadRun is one execution of the workload against one binary.

@@ -555,6 +555,61 @@ exit 42
 	}
 }
 
+func TestRunKeptCorpusFailures(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		mergeStep string
+		wantErr   string
+	}{
+		{
+			name:      "kept directory not writable",
+			mergeStep: `chmod a-w "$KEPT"`,
+			wantErr:   "replace kept corpus",
+		},
+		{
+			name:      "replace fails half way keeps the old corpus",
+			mergeStep: `chmod 000 "$7/new"`,
+			wantErr:   "replace kept corpus",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			writeFile(t, dir, "Cargo.toml", "[workspace]\n")
+			writeFile(t, dir, "fuzz/fuzz_targets/a.rs", "")
+			keepDir := filepath.Join(dir, "kept")
+			writeFile(t, keepDir, "a/old", "123")
+			t.Cleanup(func() { _ = os.Chmod(keepDir, 0o755) })
+			fakeCF := writeFakeScript(t, dir, "cargo-fuzz", "KEPT="+keepDir+`
+if [[ "$*" == *-merge=1* ]]; then
+  echo fresh > "$7/new"
+  `+tc.mergeStep+`
+fi
+exit 0
+`)
+			cmd := fuzz.RunCmd{
+				Lang: "rust", Target: "a", Seconds: "10s", MinSeconds: "10s", MaxSeconds: "30m",
+				KeepDir: keepDir, Minimise: true, MaxKeptBytes: "1KiB",
+				CargoFuzz: fakeCF, Triple: "x86_64-unknown-linux-gnu", Dir: dir,
+			}
+			rt, stdout := makeRT("")
+			err := cmd.Run(rt)
+			require.Error(t, err)
+			assert.Equal(t, runtime.ExitFailure, runtime.ExitCodeOf(err))
+			assert.Contains(t, err.Error(), tc.wantErr)
+			assert.NotContains(t, stdout.String(), "-> kept")
+			got, rErr := os.ReadFile(filepath.Join(keepDir, "a", "old"))
+			require.NoError(t, rErr)
+			assert.Equal(t, "123", string(got))
+		})
+	}
+}
+
 func TestCorpusMergeAndToolchainEnv(t *testing.T) {
 	t.Parallel()
 

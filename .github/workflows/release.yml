@@ -59,6 +59,7 @@ jobs:
           resume-existing: "true"
           require-on-main: "true"
           module-path: github.com/blackbirdworks/toolkit
+          version-file: VERSION
 
   release:
     name: tag and release

@@ -82,6 +82,10 @@ inputs:
     description: Comma-separated bump overrides as name=segment (e.g. major=minor,minor=patch).
     required: false
     default: ""
+  version-file:
+    description: File that must hold the tag this run creates (e.g. VERSION); the plan fails when it does not.
+    required: false
+    default: ""
 
 outputs:
   tag:
@@ -133,6 +137,7 @@ runs:
         MIN_TAG: ${{ inputs.min-tag }}
         RESERVE_RANGE: ${{ inputs.reserve-range }}
         BUMP_MAP: ${{ inputs.bump-map }}
+        VERSION_FILE: ${{ inputs.version-file }}
       run: |
         set -euo pipefail
         args=(release plan --allowed-bumps "$ALLOWED_BUMPS" --initial-version "$INITIAL_VERSION" --scheme "$SCHEME" --fixed-major "$FIXED_MAJOR")
@@ -146,4 +151,5 @@ runs:
         [[ -n "$MIN_TAG" ]] && args+=(--min-tag "$MIN_TAG")
         [[ -n "$RESERVE_RANGE" ]] && args+=(--reserve-range "$RESERVE_RANGE")
         [[ -n "$BUMP_MAP" ]] && args+=(--bump-map "$BUMP_MAP")
+        [[ -n "$VERSION_FILE" ]] && args+=(--version-file "$VERSION_FILE")
         "$TOOLKIT_BIN" "${args[@]}"

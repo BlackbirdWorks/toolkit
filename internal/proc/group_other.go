@@ -1,4 +1,4 @@
-//go:build !unix
+//go:build !unix && !windows
 
 package proc
 
@@ -11,6 +11,10 @@ import (
 func ownGroup(*exec.Cmd) {}
 
 func shareGroup(context.Context, *exec.Cmd) {}
+
+func adopt(*exec.Cmd) {}
+
+func release(*exec.Cmd) {}
 
 func terminate(*exec.Cmd) {}
 

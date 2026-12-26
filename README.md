@@ -87,7 +87,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit shard groups list\|check` | `semaphore/.github/ci-scripts/test-pkgs.sh` |
 | `toolkit lint modimpact` | `gopherstack/scripts/lint-modimpact.sh` |
 | `toolkit lint changed` | `gopherstack/scripts/lint-changed.sh` (auto build-tag detection/grouping, dot-dir & path-prefix exclusions, `--trim-cache`) |
-| `toolkit fuzz list\|run` | Go & Rust fuzz target discovery and execution (`--config`, `--keep-dir`, auto `-dict=`, `--minimise`, `--max-kept-bytes`, duration bounds, preserves `RUSTUP_TOOLCHAIN`) |
+| `toolkit fuzz list\|run` | Go & Rust fuzz target discovery and execution (`--config`, `--keep-dir`, auto `-dict=`, `--minimise` (a failed replace or bound of the kept corpus is an error naming the step; the old corpus stays; `-> kept N inputs of T, B bytes` on success), `--max-kept-bytes`, duration bounds, preserves `RUSTUP_TOOLCHAIN`) |
 | `toolkit fuzz corpus merge` | Replace only per-target corpus directories present in `--from` inside `--into` |
 | `toolkit rust pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure` | `semaffore/.github/ci-scripts/pgo-train.sh` (also aliased at `toolkit pgo ...`) |
 | `toolkit go pgo changed\|validate` | Byte-for-byte Go PGO profile diff and `go tool pprof` validation |
@@ -96,13 +96,13 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit tool install` | Manifest-driven, SHA-256-verified binary/tree installer (`.tar.gz`, `.tar.xz`, `.zip`, raw; supports `version_file`/`version_regex` and `checksums_url`) |
 | `toolkit runner swap` | Create/enable Linux swap file (skips when swap already active unless `--replace`) |
 | `toolkit runner free-disk` | Remove selected preinstalled runner SDKs/images and report freed space |
-| `toolkit release plan` | Release planning (`--scheme semver\|fixed-major`, `--fixed-major`, `--min-tag`, `--reserve-range`, `--bump-map`) |
+| `toolkit release plan` | Release planning (`--scheme semver\|fixed-major`, `--fixed-major`, `--min-tag`, `--reserve-range`, `--bump-map`, `--version-file`) |
 | `toolkit release preflight` | Refuse already-published releases (404-only check), require check runs, verify HEAD/absent tag |
 | `toolkit release draft-id` | Find the unique draft GitHub Release ID for a tag (`release-id=`) |
 | `toolkit release publish` | Tag verified image digest (version tag first, moving tags second), publish draft release last with matching `make_latest` |
 | `toolkit release verify-files` | Download draft release assets by numeric ID, verify SHA-256 checksums, `cosign verify-blob`, and `gh attestation verify` |
 | `toolkit release verify-images` | Verify `cosign verify`, `gh attestation verify oci://...`, and required platforms for every image in `images.json` |
-| `toolkit release notes-footer` | Release notes footer (heading, sentence, fenced report lines in file name order) for `goreleaser release --release-footer`; prints the number of files, exits 0 with none |
+| `toolkit release notes-footer` | Release notes footer (heading, sentence, fenced report lines in file name order) for `goreleaser release --release-footer`; empty files are skipped; prints the number of files used, exits 0 with none (the block then reads `not measured`) |
 | `toolkit release prebuilt-env` | Create the `toolkit-import-binary` link beside toolkit and write `SOURCE_DATE_EPOCH` (commit time of `HEAD`) to `GITHUB_ENV` |
 | `toolkit release export-binaries` | Copy GoReleaser-built binaries (`dist/<name>_<triple>*/<name>`) to `<out>/<triple>/<name>` |
 | `toolkit release import-binary` | Stand in for `cargo zigbuild` during publish (also invoked directly via `toolkit-import-binary` symlink) |
@@ -121,7 +121,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit check changes` | `semaphore/ci.yml` `changes` job |
 | `toolkit check dockerfiles` | `semaphore/ci.yml` Dockerfile `USER`/`ENTRYPOINT` check |
 | `toolkit check action-pins` | Require full 40-hex or 64-hex commit SHA pins on GitHub Actions `uses:` references |
-| `toolkit check sbom` | Verify SPDX JSON files or container image SBOMs contain required exact package names |
+| `toolkit check sbom` | Verify SPDX JSON files or container image SBOMs contain required exact package names (`--require`), and/or list exactly the crates of a file (`--exact FILE`; with `--image`, `--exact-image PLATFORM=FILE` per platform). The file is `cargo tree -e normal,no-proc-macro --prefix none` output for the build's target and features; names and versions are compared and both differences are printed. It reports only: the SBOM is not edited |
 | `toolkit check sarif-normalize` | Deduplicate `stacks` and add default `locations` for `govulncheck -mode=binary -format sarif` |
 | `toolkit retry` | `semaphore/.github/ci-scripts/retry.sh`, inline `go mod download` retry loops |
 | `toolkit docker pull` | `semaphore/.github/ci-scripts/pull-images.sh`, `gopherstack/ci.yml` RDS image pre-pull |
@@ -171,7 +171,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 
 ### Rust PGO Training Workload
 
-`train`, `profile`, `build`, `check`, `ship` and `measure` take `--workload FILE`. The `run` command starts the binary under test, sends the requests, stops it so that the profile is written, and fails on a wrong answer. `{binary}`, `{work}` (a new empty directory) and `{target_dir}` are replaced in the arguments. `rows` is a regular expression for the output lines that `measure` reports.
+`train`, `profile`, `build`, `check`, `ship` and `measure` take `--workload FILE`. The `run` command starts the binary under test, sends the requests, stops it so that the profile is written, and fails on a wrong answer. `{binary}`, `{work}` (a new empty directory) and `{target_dir}` are replaced in the arguments. An unknown `{name}` in `run`, `prepare` or `env` is refused when the file is loaded. `rows` is a regular expression for the stdout lines (not stderr) that `measure` reports.
 
 ```yaml
 env:
@@ -182,11 +182,11 @@ run: [python3, bench/train.py, "{work}", "{binary}", "{target_dir}/release/loadg
 rows: req/s
 ```
 
-On cancellation the workload's process group gets an interrupt, then is killed after `--stop-timeout`. Windows has no process groups here: only the command itself is killed, at once, and what it started (such as a server) keeps running.
+On cancellation the workload's process group gets an interrupt, then is killed after `--stop-timeout`. On Windows the command runs in a job object: a stop ends the whole tree at once (there is no interrupt).
 
 `ship` optimises the native target (instrument, train, merge, build, adopt) and then the cross target from `--cross-raw-dir`. A target that fails keeps its plain binary and warns; the native binary is adopted only if `--native-target` is this machine, so that it has run here. Wrong flags (no plain binary at `--prebuilt/<triple>/<binary>`, an unreadable workload file) exit 2. The cross-built binary and its plain copy (`<binary>-plain`) go to `--unchecked/<triple>/` (both are removed first, so an earlier run's are never left; `--unchecked` must not be, hold, lie in or link into `--prebuilt`) for `check` on a machine of that architecture; adopt it with `adopt --require-outcome`.
 
-Every command toolkit starts has its own process group. On SIGINT, SIGTERM, SIGQUIT or SIGHUP (unless SIGHUP was ignored at the start, as under `nohup`) the group is interrupted; if it is still running after `--stop-timeout` (90s; `step soft`, `pgo` and their workloads take the flag) it is terminated and then killed. A second signal ends the wait. An uncatchable kill (SIGKILL) of toolkit leaves behind children that ignore the interrupt, or never get one.
+Every command toolkit starts has its own process group. On SIGINT, SIGTERM, SIGQUIT or SIGHUP (unless SIGHUP was ignored at the start, as under `nohup`) the group is interrupted; if it is still running after `--stop-timeout` (90s; `step soft`, `pgo` and their workloads take the flag) it is terminated and then killed. A second signal ends the wait. An uncatchable kill (SIGKILL) of toolkit leaves behind children that ignore the interrupt, or never get one. On Windows every command runs in a job object that ends with toolkit, so the whole tree stops; the stop is at once, with no interrupt or wait.
 
 One exception: when stdin is a terminal, the command of `step soft` or `retry` stays in toolkit's group so that it can read the terminal. Keyboard signals then reach it directly, so SIGINT, SIGHUP and SIGQUIT are not sent to it again. toolkit cannot tell those from the same signal sent to it alone (`kill`): the command then gets only the terminate after `--stop-timeout`. Send SIGTERM, or a second signal, to stop at once. Any other stop signal reaches the command itself, not what it started.
 
@@ -245,7 +245,10 @@ TOOLKIT_PREBUILT="$PREBUILT" TOOLKIT_BINARY_NAME=app goreleaser release --clean
     min-tag: v1.1.0
     reserve-range: v1.0.x
     allowed-bumps: "minor,major"
+    version-file: VERSION
 ```
+
+`version-file` (`--version-file`) fails the plan when the file does not hold the tag the run is about to create. A caller that pins the action by commit downloads the binary `VERSION` names, so before a release, merge a pull request that sets `VERSION` to the new tag (this repository's release workflow does the check). The message names the file, what it holds and what to change.
 
 ## Development
 

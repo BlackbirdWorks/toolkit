@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -38,6 +40,7 @@ type PlanCmd struct {
 	MinTag               string   `help:"Minimum valid stable tag (floor), e.g. v1.1.0." name:"min-tag"`
 	ReserveRanges        []string `help:"Reserved version ranges to ignore/refuse (e.g. v1.0.x or v1.0.0-v1.0.18)." name:"reserve-range"`
 	BumpMap              []string `help:"Bump segment overrides as name=segment (e.g. major=minor, minor=patch)." name:"bump-map"`
+	VersionFile          string   `help:"File (relative to --dir) that must hold the tag this run creates, such as VERSION." name:"version-file"`
 }
 
 type schemePolicy struct {
@@ -189,6 +192,10 @@ func (c *PlanCmd) Run(rt *runtime.Runtime) error {
 		return fail(fmt.Sprintf("a release is started by workflow_dispatch (got %s)", c.EventName))
 	}
 
+	if msg := c.versionFileProblem(tag); msg != "" {
+		return fail(msg)
+	}
+
 	if summary != "" {
 		if err := gha.AppendSummary(rt.SummaryPath(), summary); err != nil {
 			return err
@@ -209,6 +216,32 @@ func (c *PlanCmd) Run(rt *runtime.Runtime) error {
 		"create-tag": createStr,
 		"resume":     resumeStr,
 	})
+}
+
+// versionFileProblem is why the version file does not hold tag, or "". A commit pin downloads the binary
+// the file names, so a stale file hands out the previous release.
+func (c *PlanCmd) versionFileProblem(tag string) string {
+	if c.VersionFile == "" {
+		return ""
+	}
+	path := c.VersionFile
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(c.Dir, path)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return fmt.Sprintf("read %s: %v", c.VersionFile, err)
+	}
+	got := strings.TrimSpace(string(raw))
+	switch got {
+	case tag:
+		return ""
+	case "":
+		return fmt.Sprintf(
+			"%s holds nothing: set %s to %s and merge it before the release", c.VersionFile, c.VersionFile, tag)
+	}
+	return fmt.Sprintf("%s holds %s but this release is %s: set %s to %s and merge it before the release",
+		c.VersionFile, got, tag, c.VersionFile, tag)
 }
 
 func (c *PlanCmd) planBump(
