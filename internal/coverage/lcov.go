@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
+	"math/bits"
 	"os"
 	"path"
 	"path/filepath"
@@ -155,8 +157,8 @@ func ExpandProfilesWithFormat(inputs []string, format string) ([]string, error) 
 
 // ReadLCOVFiles parses one or more LCOV files and combines duplicate SF/DA records by summing hits.
 // Other LCOV records (TN, FN, FNDA, BRDA, etc.) are tolerated and ignored.
-func ReadLCOVFiles(paths []string) (map[string]map[int]int64, error) {
-	files := make(map[string]map[int]int64)
+func ReadLCOVFiles(paths []string) (map[string]map[int]uint64, error) {
+	files := make(map[string]map[int]uint64)
 	for _, p := range paths {
 		if err := parseOneLCOV(p, files); err != nil {
 			return nil, err
@@ -165,14 +167,14 @@ func ReadLCOVFiles(paths []string) (map[string]map[int]int64, error) {
 	return files, nil
 }
 
-func parseOneLCOV(p string, files map[string]map[int]int64) error {
+func parseOneLCOV(p string, files map[string]map[int]uint64) error {
 	f, err := os.Open(p)
 	if err != nil {
 		return fmt.Errorf("open lcov %s: %w", p, err)
 	}
 	defer f.Close()
 
-	var current map[int]int64
+	var current map[int]uint64
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	lineNo := 0
@@ -198,7 +200,7 @@ func parseOneLCOV(p string, files map[string]map[int]int64) error {
 				continue
 			}
 			if files[sf] == nil {
-				files[sf] = make(map[int]int64)
+				files[sf] = make(map[int]uint64)
 			}
 			current = files[sf]
 		case "DA":
@@ -210,11 +212,11 @@ func parseOneLCOV(p string, files map[string]map[int]int64) error {
 				return fmt.Errorf("parse lcov %s:%d: invalid DA record %q", p, lineNo, line)
 			}
 			ln, errLn := strconv.Atoi(strings.TrimSpace(parts[0]))
-			hits, errHits := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+			hits, errHits := strconv.ParseUint(strings.TrimSpace(parts[1]), 10, 64)
 			if errLn != nil || errHits != nil || ln < 0 {
 				return fmt.Errorf("parse lcov %s:%d: invalid DA values %q", p, lineNo, line)
 			}
-			current[ln] += hits
+			current[ln] = addHits(current[ln], hits)
 		}
 	}
 	if err := sc.Err(); err != nil {
@@ -223,8 +225,18 @@ func parseOneLCOV(p string, files map[string]map[int]int64) error {
 	return nil
 }
 
+// addHits adds two execution counts, stopping at the largest uint64 instead of
+// wrapping: LLVM can already emit that value for a saturated counter.
+func addHits(a, b uint64) uint64 {
+	sum, carry := bits.Add64(a, b, 0)
+	if carry != 0 {
+		return math.MaxUint64
+	}
+	return sum
+}
+
 // WriteLCOV writes merged LCOV line coverage records in deterministic order.
-func WriteLCOV(w io.Writer, files map[string]map[int]int64) error {
+func WriteLCOV(w io.Writer, files map[string]map[int]uint64) error {
 	bw := bufio.NewWriter(w)
 	names := make([]string, 0, len(files))
 	for name := range files {
@@ -265,25 +277,25 @@ func WriteLCOV(w io.Writer, files map[string]map[int]int64) error {
 // NormalizeLCOV normalizes LCOV SF paths relative to rootAbs (or earliest suffix matching includeRes)
 // and filters to paths matching includeRes when non-empty.
 func NormalizeLCOV(
-	raw map[string]map[int]int64,
+	raw map[string]map[int]uint64,
 	rootAbs string,
 	includeRes []*regexp.Regexp,
-) map[string]map[int]int64 {
+) map[string]map[int]uint64 {
 	rootSlash := ""
 	if rootAbs != "" {
 		rootSlash = strings.TrimRight(filepath.ToSlash(filepath.Clean(rootAbs)), "/") + "/"
 	}
-	out := make(map[string]map[int]int64, len(raw))
+	out := make(map[string]map[int]uint64, len(raw))
 	for sf, lines := range raw {
 		norm := normalizeLCOVPath(sf, rootSlash, includeRes)
 		if norm == "" {
 			continue
 		}
 		if out[norm] == nil {
-			out[norm] = make(map[int]int64, len(lines))
+			out[norm] = make(map[int]uint64, len(lines))
 		}
 		for ln, hits := range lines {
-			out[norm][ln] += hits
+			out[norm][ln] = addHits(out[norm][ln], hits)
 		}
 	}
 	return out
@@ -323,7 +335,7 @@ func normalizeLCOVPath(sf, rootSlash string, includeRes []*regexp.Regexp) string
 
 // FormatUncoveredRanges renders uncovered executable lines as compact ranges.
 // Non-executable gaps between uncovered lines do not split a range.
-func FormatUncoveredRanges(lines map[int]int64) string {
+func FormatUncoveredRanges(lines map[int]uint64) string {
 	nums := make([]int, 0, len(lines))
 	for ln := range lines {
 		nums = append(nums, ln)
@@ -388,7 +400,7 @@ func groupKeyForPath(filePath string, depth int) string {
 
 type compareReport struct {
 	label string
-	files map[string]map[int]int64
+	files map[string]map[int]uint64
 }
 
 func (c *ReportCmd) runLCOV(rt *runtime.Runtime, profilePaths []string, rootAbs string, excl []*regexp.Regexp) error {
@@ -426,8 +438,8 @@ func (c *ReportCmd) runLCOV(rt *runtime.Runtime, profilePaths []string, rootAbs 
 		})
 	}
 
-	includedFiles := make(map[string]map[int]int64)
-	allFiles := make(map[string]map[int]int64)
+	includedFiles := make(map[string]map[int]uint64)
+	allFiles := make(map[string]map[int]uint64)
 	excludedGroups := make(map[string]bool)
 	for f, lines := range files {
 		if len(lines) == 0 {
@@ -482,11 +494,11 @@ func (c *ReportCmd) runLCOV(rt *runtime.Runtime, profilePaths []string, rootAbs 
 	if c.ShowExcluded {
 		groupSource = allFiles
 	}
-	groupFiles := make(map[string]map[string]map[int]int64)
+	groupFiles := make(map[string]map[string]map[int]uint64)
 	for f, lines := range groupSource {
 		gk := groupKeyForPath(f, c.GroupDepth)
 		if groupFiles[gk] == nil {
-			groupFiles[gk] = make(map[string]map[int]int64)
+			groupFiles[gk] = make(map[string]map[int]uint64)
 		}
 		groupFiles[gk][f] = lines
 	}
@@ -580,7 +592,7 @@ func (c *ReportCmd) runLCOV(rt *runtime.Runtime, profilePaths []string, rootAbs 
 	}
 	fileAgg := make(map[string]aggCounts, len(includedFiles))
 	for f, lines := range includedFiles {
-		fc, ft := sumLCOV(map[string]map[int]int64{f: lines})
+		fc, ft := sumLCOV(map[string]map[int]uint64{f: lines})
 		fileAgg[f] = aggCounts{linesCovered: fc, linesTotal: ft}
 	}
 	for _, msg := range thCfg.check(groupAgg, fileAgg, nil, false) {
@@ -612,7 +624,7 @@ func (c *ReportCmd) runLCOV(rt *runtime.Runtime, profilePaths []string, rootAbs 
 	return nil
 }
 
-func formatFilesUnderSection(files map[string]map[int]int64, floor float64) string {
+func formatFilesUnderSection(files map[string]map[int]uint64, floor float64) string {
 	type lowRow struct {
 		file    string
 		covered int
@@ -621,7 +633,7 @@ func formatFilesUnderSection(files map[string]map[int]int64, floor float64) stri
 	}
 	var low []lowRow
 	for f, lines := range files {
-		fc, ft := sumLCOV(map[string]map[int]int64{f: lines})
+		fc, ft := sumLCOV(map[string]map[int]uint64{f: lines})
 		if ft == 0 {
 			continue
 		}
@@ -654,7 +666,7 @@ func formatFilesUnderSection(files map[string]map[int]int64, floor float64) stri
 	return b.String()
 }
 
-func sumLCOV(files map[string]map[int]int64) (covered, total int) {
+func sumLCOV(files map[string]map[int]uint64) (covered, total int) {
 	for _, lines := range files {
 		for _, hits := range lines {
 			total++
@@ -666,7 +678,7 @@ func sumLCOV(files map[string]map[int]int64) (covered, total int) {
 	return covered, total
 }
 
-func sumLCOVGroup(files map[string]map[int]int64, group string, depth int) (covered, total int) {
+func sumLCOVGroup(files map[string]map[int]uint64, group string, depth int) (covered, total int) {
 	for f, lines := range files {
 		if groupKeyForPath(f, depth) != group {
 			continue
@@ -681,7 +693,7 @@ func sumLCOVGroup(files map[string]map[int]int64, group string, depth int) (cove
 	return covered, total
 }
 
-func sumLCOVFiltered(files map[string]map[int]int64, excl []*regexp.Regexp, noExclude bool) (covered, total int) {
+func sumLCOVFiltered(files map[string]map[int]uint64, excl []*regexp.Regexp, noExclude bool) (covered, total int) {
 	for f, lines := range files {
 		if !noExclude && matchesAny(excl, f) {
 			continue
