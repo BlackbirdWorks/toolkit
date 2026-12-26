@@ -35,6 +35,18 @@ func TestNotesFooter(t *testing.T) {
 			want:    "### Title\n```\nay\nbee\n```\n",
 			wantOut: "2 report files used\n",
 		},
+		{
+			name:    "only empty files",
+			files:   map[string]string{"a.txt": ""},
+			want:    "### Title\n```\nnot measured\n```\n",
+			wantOut: "0 report files used\n",
+		},
+		{
+			name:    "empty file is skipped",
+			files:   map[string]string{"a.txt": "", "b.txt": "bee\n"},
+			want:    "### Title\n```\nbee\n```\n",
+			wantOut: "1 report files used\n",
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

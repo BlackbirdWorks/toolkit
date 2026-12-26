@@ -20,7 +20,7 @@ type NotesFooterCmd struct {
 	Globs []string `arg:"" help:"Report files or globs; may match nothing." name:"glob" optional:""`
 }
 
-// Run writes the footer and prints the number of report files used. No report is not a failure.
+// Run writes the footer and prints the number of report files used (empty files are skipped). No report is not a failure.
 func (c *NotesFooterCmd) Run(rt *runtime.Runtime) error {
 	var files []string
 	for _, g := range c.Globs {
@@ -42,6 +42,9 @@ func (c *NotesFooterCmd) Run(rt *runtime.Runtime) error {
 		if err != nil {
 			// a report never gates a release
 			_, _ = fmt.Fprintf(rt.Stdout, "::warning::report not used: %v\n", err)
+			continue
+		}
+		if len(data) == 0 {
 			continue
 		}
 		used++

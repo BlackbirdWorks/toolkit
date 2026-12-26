@@ -28,6 +28,11 @@ func shareGroup(ctx context.Context, cmd *exec.Cmd) {
 	}
 }
 
+// adopt and release matter only where a group needs a handle.
+func adopt(*exec.Cmd) {}
+
+func release(*exec.Cmd) {}
+
 func terminate(cmd *exec.Cmd) { _ = signalGroup(cmd, syscall.SIGTERM) }
 
 func kill(cmd *exec.Cmd) { _ = signalGroup(cmd, syscall.SIGKILL) }

@@ -1,6 +1,8 @@
 package release_test
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -56,6 +58,49 @@ func TestPlanRefusals(t *testing.T) {
 			tc.change(cmd)
 			rt, _, _ := makeRT("", "", "")
 			require.ErrorContains(t, cmd.Run(rt), tc.wantErr)
+		})
+	}
+}
+
+func TestPlanVersionFile(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		content string // "" leaves the file out
+		dry     string
+		wantErr string
+	}{
+		{name: "matches", content: "v0.1.0\n"},
+		{name: "matches on a dry run", content: "v0.1.0", dry: "true"},
+		{name: "names the previous release", content: "v0.0.9\n", wantErr: "set VERSION to v0.1.0"},
+		{name: "mismatch on a dry run", content: "v0.0.9\n", dry: "true", wantErr: "VERSION holds v0.0.9"},
+		{name: "empty", content: " \n", wantErr: "VERSION holds nothing"},
+		{name: "missing", wantErr: "read VERSION"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := initRepo(t)
+			if tc.content != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "VERSION"), []byte(tc.content), 0o600))
+			}
+			dry := "false"
+			if tc.dry != "" {
+				dry = tc.dry
+			}
+			cmd := &release.PlanCmd{
+				EventName: "workflow_dispatch", Ref: "refs/heads/main", SHA: "abc", DryRun: dry,
+				AllowedBumps: []string{"patch", "minor", "major"}, InitialVersion: "v0.1.0", Dir: dir,
+				VersionFile: "VERSION",
+			}
+			rt, _, _ := makeRT("", "", "")
+			err := cmd.Run(rt)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
 		})
 	}
 }

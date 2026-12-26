@@ -72,6 +72,10 @@ func moveOrCopyDir(src, dst string) error {
 	if err := os.Rename(src, dst); err == nil {
 		return nil
 	}
+	return copyTree(src, dst)
+}
+
+func copyTree(src, dst string) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, wErr error) error {
 		if wErr != nil {
 			return wErr
@@ -86,6 +90,20 @@ func moveOrCopyDir(src, dst string) error {
 		}
 		return runtime.CopyFile(p, target, 0o644)
 	})
+}
+
+// swapDir puts staged at dst. If the move fails, dst is put back as it was.
+func swapDir(staged, dst string) error {
+	backup := staged + ".old"
+	if err := os.Rename(dst, backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(staged, dst); err != nil {
+		_ = os.Rename(backup, dst)
+		return err
+	}
+	_ = os.RemoveAll(backup)
+	return nil
 }
 
 type targetLimits struct {

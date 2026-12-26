@@ -422,17 +422,12 @@ func (c *RunCmd) runRustTarget(
 			mCmd.Env = tcEnv
 			mCmd.Stdout = rt.Stdout
 			mCmd.Stderr = rt.Stderr
-			if err := mCmd.Run(); err == nil {
-				if rmErr := os.RemoveAll(corpusDir); rmErr == nil {
-					if mvErr := moveOrCopyDir(mergedDir, corpusDir); mvErr == nil {
-						kept, total, pErr := pruneCorpusDir(corpusDir, maxKeptBytes)
-						if pErr == nil {
-							_, _ = fmt.Fprintf(rt.Stdout, "-> kept %d inputs of %s, %d bytes\n", kept, name, total)
-						}
-					}
+			if err := mCmd.Run(); err != nil {
+				if runErr == nil {
+					runErr = err
 				}
-			} else if runErr == nil {
-				runErr = err
+			} else if kErr := keepMerged(rt, mergedDir, corpusDir, name, maxKeptBytes); kErr != nil && runErr == nil {
+				runErr = kErr
 			}
 			_ = os.RemoveAll(mergedDir)
 		} else if runErr == nil {
@@ -440,6 +435,28 @@ func (c *RunCmd) runRustTarget(
 		}
 	}
 	return runErr
+}
+
+// keepMerged swaps the merged corpus in for the kept one. The old corpus stays until the new one is
+// staged, bounded and moved into place.
+func keepMerged(rt *runtime.Runtime, mergedDir, corpusDir, name string, maxKeptBytes int64) error {
+	stage, err := os.MkdirTemp(filepath.Dir(corpusDir), ".toolkit-fuzz-stage-*")
+	if err != nil {
+		return fmt.Errorf("replace kept corpus of %s: stage: %w", name, err)
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	if cErr := copyTree(mergedDir, stage); cErr != nil {
+		return fmt.Errorf("replace kept corpus of %s: copy: %w", name, cErr)
+	}
+	kept, total, err := pruneCorpusDir(stage, maxKeptBytes)
+	if err != nil {
+		return fmt.Errorf("bound kept corpus of %s: %w", name, err)
+	}
+	if sErr := swapDir(stage, corpusDir); sErr != nil {
+		return fmt.Errorf("replace kept corpus of %s: swap: %w", name, sErr)
+	}
+	_, _ = fmt.Fprintf(rt.Stdout, "-> kept %d inputs of %s, %d bytes\n", kept, name, total)
+	return nil
 }
 
 func detectLang(dir, requested, fuzzDir string) (string, error) {

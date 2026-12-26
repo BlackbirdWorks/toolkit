@@ -125,6 +125,18 @@ func TestWorkloadFile(t *testing.T) {
 	}{
 		{name: "unknown key", file: "run: [true]\nrow: x\n", wantErr: "field row not found"},
 		{name: "no run", file: "rows: x\n", wantErr: "run is empty"},
+		{
+			name: "unknown placeholder in run", file: "run: [true, \"{bogus}\"]\n",
+			wantErr: "unknown placeholder {bogus}",
+		},
+		{
+			name: "unknown placeholder in prepare", file: "run: [true]\nprepare: [[true, \"{work}/{x}\"]]\n",
+			wantErr: "unknown placeholder {x}",
+		},
+		{
+			name: "unknown placeholder in env", file: "run: [true]\nenv:\n  A: \"{binry}\"\n",
+			wantErr: "unknown placeholder {binry}",
+		},
 		{name: "empty prepare", file: "run: [true]\nprepare: [[]]\n", wantErr: "empty prepare"},
 	}
 	for _, tc := range tests {
@@ -221,6 +233,22 @@ func TestMeasure(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMeasureReadsStdoutOnly(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	bin := writeFile(t, filepath.Join(dir, "bin"), "a")
+	workload := writeFile(t, filepath.Join(dir, "w.yaml"),
+		"run: [bash, -c, \"echo 'out: 1 req/s'; echo 'err: 2 req/s' >&2\"]\nrows: req/s\n")
+	sum := filepath.Join(dir, "summary")
+	rt, stdout, _ := makeRT(sum)
+	err := (&rust.MeasureCmd{Plain: bin, Optimised: bin, Workload: workload, Dir: dir}).Run(rt)
+	require.NoError(t, err)
+	assert.Contains(t, stdout.String(), "out: 1 req/s")
+	assert.NotContains(t, stdout.String(), "err: 2 req/s")
+	assert.NotContains(t, readFile(t, sum), "err: 2 req/s")
 }
 
 func TestShip(t *testing.T) {

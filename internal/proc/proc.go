@@ -114,6 +114,8 @@ func (c *Cmd) Run() error {
 	if err := c.Start(); err != nil {
 		return err
 	}
+	adopt(c.Cmd)
+	defer release(c.Cmd)
 	done := make(chan struct{})
 	var watcher sync.WaitGroup
 	watcher.Add(1)
