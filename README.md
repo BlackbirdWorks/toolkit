@@ -52,6 +52,7 @@ To build from source instead of downloading a release binary, pass `version: sou
 | Releases | `release plan\|preflight\|publish\|verify-files\|verify-images\|prune` | Semver/fixed-major planning, draft publishing, cosign & attestation verification, image tagging |
 | Checks | `check gosum\|changes\|dockerfiles\|action-pins\|sbom\|sarif-normalize` | Verifies `go.sum`, pinned SHAs, exact SPDX SBOMs, Dockerfiles, and SARIF output |
 | Docker & Cache | `docker pull\|platform-digest\|verify-image\|verify-archives`, `cache trim\|cleanup` | Container pulling, verification, and CI cache cleanup |
+| Golden | `golden manifest` | Checks a golden fixture manifest against the tracked files and recorders |
 | GitHub | `github pr-comment\|issue-sync\|setup-go-env\|drift` | Sticky PR comments, tracking issue sync, Go temp/cache setup, and drift PRs |
 | Runner | `tool install`, `runner swap\|free-disk`, `dependabot safe` | Checksum-verified tool installs, runner disk/swap setup, Dependabot checks |
 
@@ -117,6 +118,37 @@ Top-level aliases (`toolkit pgo ...`) remain available alongside the grouped `to
 ## Deep Dive & Reference
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the full CLI command reference, legacy script mappings, sharding semantics, process-group/signal handling, Rust PGO directory invariants, split GoReleaser publishing, and checksum pinning details.
+
+### Golden Fixture Manifest
+
+`toolkit golden manifest` checks that every tracked fixture file is named by exactly one manifest entry, that every entry names a file and an existing recorder, and, with `--compared`, that the recorded files are the ones a drift run compared. It does not compare file contents. The repository keeps two files, both YAML (or JSON):
+
+```yaml
+# .github/golden.yaml
+manifest: testdata-manifest.yaml  # paths are relative to --root (default ".")
+recorders: tools/golden           # directory the recorder paths are relative to
+files:                            # tracked files the manifest must name; * stays in a folder, ** crosses folders
+  - crates/*/tests/**
+exclude:
+  - "**.rs"
+```
+
+```yaml
+# testdata-manifest.yaml: each entry has a recorder or a reason
+entries:
+  - path: crates/app/tests/golden/rows.jsonl
+    recorder: rows/main.go
+  - path: crates/app/tests/fixtures/**
+    reason: written by hand
+```
+
+```yaml
+- uses: BlackbirdWorks/toolkit@main
+  with:
+    args: golden manifest --config .github/golden.yaml
+```
+
+Each problem is one `::error::` line on stderr, followed by a count on stdout; `--json` writes the result as JSON instead. Exit status is 1 on any problem and 2 when the config or manifest cannot be used.
 
 ## Development
 

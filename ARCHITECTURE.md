@@ -115,6 +115,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit github issue-sync` | Tracking issue sync |
 | `toolkit github setup-go-env` | Temp/cache env setup (`--sudo`, `--vars`) |
 | `toolkit github drift` | Detect drift in generated files and fail or open/update a signed PR |
+| `toolkit golden manifest` | `semaffore/tools/golden/manifest.py` (every tracked fixture is named by one manifest entry, every entry names a file and an existing recorder; with `--compared`, the recorded files are the compared ones) |
 
 ## Sharding Semantics
 
