@@ -52,7 +52,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 
 | Group | Subcommands |
 |---|---|
-| `toolkit rust` | `pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure`, `fuzz list\|run\|corpus merge`, `coverage merge\|report`, `export-binaries`, `import-binary` |
+| `toolkit rust` | `pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure`, `fuzz list\|run\|corpus merge`, `coverage merge\|report\|test`, `export-binaries`, `import-binary` |
 | `toolkit go` | `pgo changed\|validate`, `lint changed\|modimpact`, `shard packages\|tests\|groups`, `coverage merge\|report\|check-head`, `fuzz list\|run`, `setup-env`, `cache-trim`, `check gosum\|sarif-normalize` |
 
 ## CLI Command Reference
@@ -63,6 +63,8 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit coverage merge` | Go profile merge (`gopherstack/cmd/covmerge`) and LCOV tracefile merge (`--format auto\|go\|lcov`) |
 | `toolkit coverage report` | Go & LCOV coverage report, Cobertura XML, Codecov sync, diff coverage, custom `--title`/`--header-file`, per-package/per-file thresholds (`--package-min` and `--file-min` gate line coverage; `--config` thresholds gate statement coverage for Go profiles and line coverage for LCOV), LCOV `--include`/`--show-excluded`/`--group-depth`/`--compare`/`--files-under` |
 | `toolkit coverage check-head` | `semaphore/ci.yml` PR merge-tree check |
+| `toolkit rust coverage test <job>` | `semaffore/.github/ci-scripts/coverage.sh` (one instrumented `cargo llvm-cov` job to one lcov file: the whole workspace, the test files gated by a cargo feature, or an external command under `cargo llvm-cov show-env`; `--config`, `--out`, `--json`) |
+| `toolkit check secrets-selftest` | `semaffore/.github/ci-scripts/secrets-selftest.sh` (plants the shapes of `--config`, requires a gitleaks finding for each and for every rule matching `requireRules`, and none in the `clean` files; `--json`) |
 | `toolkit shard packages` | `gopherstack/ci.yml` unit chunking, `gopherstack/scripts/lint-shard.sh` |
 | `toolkit shard tests` | `gopherstack/ci.yml` integration/terraform test chunking (emits `^$` and `count=0` for empty shards) |
 | `toolkit shard groups list\|check` | `semaphore/.github/ci-scripts/test-pkgs.sh` |
@@ -116,6 +118,60 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit github setup-go-env` | Temp/cache env setup (`--sudo`, `--vars`) |
 | `toolkit github drift` | Detect drift in generated files and fail or open/update a signed PR |
 | `toolkit golden manifest` | `semaffore/tools/golden/manifest.py` (every tracked fixture is named by one manifest entry, every entry names a file and an existing recorder; with `--compared`, the recorded files are the compared ones) |
+| `toolkit golden drift` | `semaffore/tools/golden/drift.sh` (run the recorders of the config, compare each fixture with the tree, report per file, then check the manifest; `--ref`, `--only`, `--json`). `differential.sh` is a second config of the same command |
+| `toolkit golden refresh` | `drift.sh --record` and the run step of `bootstrap/refresh.sh` (the same run, writing the fixtures that differ) |
+
+### Configs of the CI test commands
+
+`rust coverage test` reads:
+
+```yaml
+feature: emulator                  # test files behind `#![cfg(feature = "emulator")]`
+tests: [crates/*/tests/*.rs]
+env: [LLVM_PROFILE_FILE_NAME=app-%p-%m%c.profraw]
+testArgs: [--nocapture]            # for gated jobs
+# a gated run enables <package>/<feature> (the [package] name) and keeps --workspace, so that features
+# resolve as in the job "test"; a same-named ungated test target of another crate runs too
+jobs:
+  - name: test                     # every test of the workspace
+  - {name: emulator, gated: true, skip: "^differential$"}
+  - {name: differential, gated: true, only: "^differential$"}
+  - {name: provider-tests, run: [provider_tests/run.sh]}   # needs `sh`
+```
+
+`check secrets-selftest` reads `requireRules` (a regular expression over rule ids) and the lists `found` and `clean` of `{name, file, content}`. `content` is the whole file in base64 (standard encoding), so that the config holds no secret-shaped text; it is decoded before the file is written and scanned. A value that is empty or not base64 is a config error that names the entry and does not print the value. Each `found` entry needs a finding in its own file. With `requireRules`, the rules of the gitleaks config itself are required (not the built-in ones of `useDefault`), and `[extend]` with `path` or `url` is refused.
+
+```yaml
+requireRules: "^generic-"
+found:
+  - {name: example, file: a.txt, content: ZXhhbXBsZQo=}   # "example"; encode with base64
+clean:
+  - {name: placeholder, file: b.txt, content: aGFybWxlc3MK}
+```
+
+### Golden recorders
+
+`golden drift` and `golden refresh` read the `golden manifest` config file plus:
+
+```yaml
+refFile: tools/golden/source.pin   # {ref} when --ref is not given
+ignore: '^\{"source":'            # lines that are not compared
+env: [GOWORK=off]
+setup:                             # a failure ends the run; {work} starts empty
+  - {run: [git, clone, -q, "{root}/../source", "{work}/src"]}
+  - {run: [git, -C, "{work}/src", rev-parse, HEAD], capture: resolved}
+commands:
+  - name: rows                     # a failure leaves only its outputs unrecorded
+    copy: [{from: tools/golden/rows, to: "{work}/rows"}]   # removed afterwards
+    steps:                         # run, dir, env, stdin, stdout, capture
+      - {run: [go, run, ., "{out}"], dir: "{work}/rows"}
+    outputs:
+      - {path: tests/golden/rows.jsonl}                  # from: "{out}/rows.jsonl"
+      - {path: tests/golden/cache/, exclude: ["**README.md"]}   # a folder, both ways
+      - {path: "tests/answers/*.txt", from: "{work}/src/answers", ignoreExtra: true}
+```
+
+`{root}`, `{work}` (temporary, removed after the run), `{out}` (a new one for each command), `{ref}` and captured names are replaced in steps, copies and `from`. Steps run without a shell, relative to the root unless `dir` says otherwise. A missing final newline is not a difference.
 
 ## Sharding Semantics
 

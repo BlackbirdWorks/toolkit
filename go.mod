@@ -13,6 +13,8 @@ require (
 
 require github.com/ulikunitz/xz v0.5.18
 
+require github.com/BurntSushi/toml v1.5.0
+
 require (
 	github.com/google/go-github/v83 v83.0.0
 	github.com/google/go-querystring v1.2.0 // indirect

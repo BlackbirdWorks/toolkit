@@ -44,6 +44,7 @@ To build from source instead of downloading a release binary, pass `version: sou
 | Group | Commands | What it does |
 | --- | --- | --- |
 | CI & Gates | `ci-ok`, `retry`, `step soft\|report` | Job gate checks, retries, soft-fail steps, and structured summaries |
+| CI tests | `rust coverage test`, `check secrets-selftest` | Runs instrumented cargo test jobs to lcov; proves a gitleaks config finds planted secret shapes |
 | Coverage | `coverage merge\|report\|check-head` | Merges Go and LCOV profiles, emits Cobertura XML, checks thresholds and diff coverage |
 | Sharding | `shard packages\|tests\|groups` | Deterministic round-robin or LOC-balanced sharding for Go packages and tests |
 | Linting | `lint changed\|modimpact` | Targeted linting for changed files and Go module impact detection |
@@ -52,7 +53,7 @@ To build from source instead of downloading a release binary, pass `version: sou
 | Releases | `release plan\|preflight\|publish\|verify-files\|verify-images\|prune` | Semver/fixed-major planning, draft publishing, cosign & attestation verification, image tagging |
 | Checks | `check gosum\|changes\|dockerfiles\|action-pins\|sbom\|sarif-normalize` | Verifies `go.sum`, pinned SHAs, exact SPDX SBOMs, Dockerfiles, and SARIF output |
 | Docker & Cache | `docker pull\|platform-digest\|verify-image\|verify-archives`, `cache trim\|cleanup` | Container pulling, verification, and CI cache cleanup |
-| Golden | `golden manifest` | Checks a golden fixture manifest against the tracked files and recorders |
+| Golden | `golden manifest\|drift\|refresh` | Checks a golden fixture manifest against the tracked files and recorders |
 | GitHub | `github pr-comment\|issue-sync\|setup-go-env\|drift` | Sticky PR comments, tracking issue sync, Go temp/cache setup, and drift PRs |
 | Runner | `tool install`, `runner swap\|free-disk`, `dependabot safe` | Checksum-verified tool installs, runner disk/swap setup, Dependabot checks |
 
@@ -147,6 +148,8 @@ entries:
   with:
     args: golden manifest --config .github/golden.yaml
 ```
+
+`toolkit golden drift` runs the recorders that the same config lists under `commands`, compares what they write with the tree and then checks the manifest; `golden refresh` writes the differing fixtures instead. The config fields are in [ARCHITECTURE.md](ARCHITECTURE.md#golden-recorders).
 
 Each problem is one `::error::` line on stderr, followed by a count on stdout; `--json` writes the result as JSON instead. Exit status is 1 on any problem and 2 when the config or manifest cannot be used.
 

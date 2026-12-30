@@ -1,0 +1,17 @@
+feature: emulator
+tests:
+  - crates/*/tests/*.rs
+env:
+  - MARK=from-config
+testArgs:
+  - --nocapture
+jobs:
+  - name: test
+  - name: emulator
+    gated: true
+    skip: ^differential$
+  - name: differential
+    gated: true
+    only: ^differential$
+  - name: provider-tests
+    run: [sh, -c, 'echo "run $MARK $CARGO_TARGET_DIR $SHOWN" >> log']

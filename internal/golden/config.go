@@ -21,6 +21,19 @@ type config struct {
 	Files []string `yaml:"files"`
 	// Exclude are patterns of files among them that are no fixtures.
 	Exclude []string `yaml:"exclude"`
+
+	// The rest is read by drift and refresh.
+
+	// RefFile holds the version that {ref} stands for when --ref is not given.
+	RefFile string `yaml:"refFile"`
+	// Ignore matches lines that are not compared.
+	Ignore string `yaml:"ignore"`
+	// Env are KEY=VALUE entries added to the environment of every step.
+	Env []string `yaml:"env"`
+	// Setup are steps that run before the commands; a failure ends the run.
+	Setup []step `yaml:"setup"`
+	// Commands are the recorders.
+	Commands []command `yaml:"commands"`
 }
 
 type manifest struct {

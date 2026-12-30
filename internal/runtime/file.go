@@ -17,11 +17,12 @@ func CopyFile(src, dst string, mode os.FileMode) error {
 	}
 	defer in.Close()
 
-	tmp := dst + ".tmp"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	// a new name each time: no file beside dst is ever written over
+	out, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".tmp-*")
 	if err != nil {
 		return err
 	}
+	tmp := out.Name()
 	_, cpErr := io.Copy(out, in)
 	chErr := out.Chmod(mode)
 	clErr := out.Close()
@@ -37,5 +38,9 @@ func CopyFile(src, dst string, mode os.FileMode) error {
 		_ = os.Remove(tmp)
 		return clErr
 	}
-	return os.Rename(tmp, dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }

@@ -45,7 +45,11 @@ func TestPGOCommands(t *testing.T) {
 
 		dir := t.TempDir()
 		sysroot := filepath.Join(dir, "sysroot")
-		fakeRustc := writeExec(t, filepath.Join(dir, "bin/rustc"), "if [[ \"$1\" == --print ]]; then echo "+sysroot+"; else echo 'host: x86_64-unknown-linux-gnu'; fi\n")
+		fakeRustc := writeExec(
+			t,
+			filepath.Join(dir, "bin/rustc"),
+			"if [[ \"$1\" == --print ]]; then echo "+sysroot+"; else echo 'host: x86_64-unknown-linux-gnu'; fi\n",
+		)
 		fakeCargo := writeExec(t, filepath.Join(dir, "bin/cargo"), `
 mkdir -p "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release"
 echo gen > "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/app"
@@ -78,7 +82,11 @@ echo gen > "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/app"
 		err = (&rust.MergeCmd{RawDir: rawDir, Out: filepath.Join(dir, "p.profdata"), Rustc: fakeRustc}).Run(rt)
 		require.ErrorContains(t, err, "llvm-tools-preview")
 
-		writeExec(t, filepath.Join(sysroot, "lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata"), "echo merged > \"$3\"\n")
+		writeExec(
+			t,
+			filepath.Join(sysroot, "lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata"),
+			"echo merged > \"$3\"\n",
+		)
 		profOut := filepath.Join(dir, "p.profdata")
 		err = (&rust.MergeCmd{RawDir: rawDir, Out: profOut, Rustc: fakeRustc}).Run(rt)
 		require.NoError(t, err)
@@ -185,7 +193,7 @@ done
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "fuzz/fuzz_targets"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "fuzz/fuzz_targets/alpha.rs"), nil, 0o600))
 		rt, stdout, _ := makeRT("")
-		fl := &rust.RustFuzzListCmd{}
+		fl := &rust.FuzzListCmd{}
 		fl.Dir = dir
 		fl.Format = "text"
 		require.NoError(t, fl.Run(rt))
@@ -194,7 +202,7 @@ done
 		lcovPath := filepath.Join(dir, "cov.info")
 		require.NoError(t, os.WriteFile(lcovPath, []byte("SF:crates/a/src/lib.rs\nDA:1,1\nend_of_record\n"), 0o600))
 		rt2, stdout2, _ := makeRT("")
-		rc := &rust.RustCoverageReportCmd{}
+		rc := &rust.CoverageReportCmd{}
 		rc.Profiles = []string{lcovPath}
 		rc.Root = dir
 		require.NoError(t, rc.Run(rt2))

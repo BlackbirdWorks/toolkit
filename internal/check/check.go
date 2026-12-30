@@ -17,6 +17,7 @@ import (
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
+	"github.com/blackbirdworks/toolkit/internal/secretscan"
 )
 
 var (
@@ -25,12 +26,13 @@ var (
 
 // Cmd groups check subcommands.
 type Cmd struct {
-	GoSum          GoSumCmd          `cmd:"" help:"Verify every line of every go.sum has the expected hash shape." name:"gosum"`
-	Changes        ChangesCmd        `cmd:"" help:"Check changed git files against regex filters and write boolean outputs."`
-	Dockerfiles    DockerfilesCmd    `cmd:"" help:"Verify Dockerfiles declare the required USER and ENTRYPOINT."`
-	ActionPins     ActionPinsCmd     `cmd:"" help:"Require full commit SHA pins on GitHub Actions references." name:"action-pins"`
-	SarifNormalize SarifNormalizeCmd `cmd:"" help:"Normalize govulncheck binary-mode SARIF output for code scanning." name:"sarif-normalize"`
-	SBOM           SBOMCmd           `cmd:"" help:"Verify SPDX JSON documents contain required exact package names." name:"sbom"`
+	GoSum           GoSumCmd          `cmd:"" help:"Verify every line of every go.sum has the expected hash shape." name:"gosum"`
+	Changes         ChangesCmd        `cmd:"" help:"Check changed git files against regex filters and write boolean outputs."`
+	Dockerfiles     DockerfilesCmd    `cmd:"" help:"Verify Dockerfiles declare the required USER and ENTRYPOINT."`
+	ActionPins      ActionPinsCmd     `cmd:"" help:"Require full commit SHA pins on GitHub Actions references." name:"action-pins"`
+	SarifNormalize  SarifNormalizeCmd `cmd:"" help:"Normalize govulncheck binary-mode SARIF output for code scanning." name:"sarif-normalize"`
+	SBOM            SBOMCmd           `cmd:"" help:"Verify SPDX JSON documents contain required exact package names." name:"sbom"`
+	SecretsSelftest secretscan.Cmd    `cmd:"" help:"Plant secret shapes and require gitleaks to find each one." name:"secrets-selftest"`
 }
 
 // GoSumCmd validates go.sum files under Dir.
@@ -60,13 +62,17 @@ func (c *GoSumCmd) Run(rt *runtime.Runtime) error {
 			return nil
 		}
 		filesChecked++
-		badLines, err := CheckGoSumFile(p)
+		badLines, err := GoSumFile(p)
 		if err != nil {
 			return err
 		}
 		if len(badLines) > 0 {
 			failed = true
-			gha.ErrorAnnotation(rt.Stderr, p, fmt.Sprintf("go.sum contains %d line(s) not matching hash shape: lines %v", len(badLines), badLines))
+			gha.ErrorAnnotation(
+				rt.Stderr,
+				p,
+				fmt.Sprintf("go.sum contains %d line(s) not matching hash shape: lines %v", len(badLines), badLines),
+			)
 		}
 		return nil
 	})
@@ -74,19 +80,23 @@ func (c *GoSumCmd) Run(rt *runtime.Runtime) error {
 		return err
 	}
 	if failed {
-		return &runtime.ExitError{Code: runtime.ExitFailure, Err: errors.New("go.sum shape check failed"), Printed: true}
+		return &runtime.ExitError{
+			Code:    runtime.ExitFailure,
+			Err:     errors.New("go.sum shape check failed"),
+			Printed: true,
+		}
 	}
 	_, _ = fmt.Fprintf(rt.Stdout, "OK: %d go.sum file(s) validated\n", filesChecked)
 	return nil
 }
 
-// CheckGoSumFile returns 1-based line numbers that do not match the go.sum hash shape.
-func CheckGoSumFile(path string) ([]int, error) {
+// GoSumFile returns 1-based line numbers that do not match the go.sum hash shape.
+func GoSumFile(path string) ([]int, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	var bad []int
 	sc := bufio.NewScanner(f)
@@ -147,7 +157,10 @@ func (c *ChangesCmd) Run(rt *runtime.Runtime) error {
 	for _, spec := range c.Filter {
 		name, pat, ok := strings.Cut(spec, "=")
 		if !ok {
-			return &runtime.ExitError{Code: runtime.ExitUsage, Err: fmt.Errorf("invalid --filter %q (want name=regex)", spec)}
+			return &runtime.ExitError{
+				Code: runtime.ExitUsage,
+				Err:  fmt.Errorf("invalid --filter %q (want name=regex)", spec),
+			}
 		}
 		re, err := regexp.Compile(pat)
 		if err != nil {
@@ -166,7 +179,10 @@ func (c *ChangesCmd) Run(rt *runtime.Runtime) error {
 	for _, spec := range c.ExcludeFilter {
 		name, pat, ok := strings.Cut(spec, "=")
 		if !ok {
-			return &runtime.ExitError{Code: runtime.ExitUsage, Err: fmt.Errorf("invalid --exclude-filter %q (want name=regex)", spec)}
+			return &runtime.ExitError{
+				Code: runtime.ExitUsage,
+				Err:  fmt.Errorf("invalid --exclude-filter %q (want name=regex)", spec),
+			}
 		}
 		re, err := regexp.Compile(pat)
 		if err != nil {

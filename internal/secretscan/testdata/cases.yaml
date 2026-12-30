@@ -1,0 +1,12 @@
+requireRules: "^generic-"
+found:
+  - name: one
+    file: a.txt
+    content: cGxhbnRlZAo=
+  - name: two
+    file: .github/b.txt
+    content: cGxhbnRlZAo=
+clean:
+  - name: ok
+    file: c.txt
+    content: aGFybWxlc3MK

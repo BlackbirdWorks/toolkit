@@ -1,0 +1,7 @@
+[[rules]]
+id = "generic-planted"
+regex = '''planted'''
+
+[[rules]]
+id = "other"
+regex = '''zzqqzz'''
