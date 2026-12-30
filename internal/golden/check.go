@@ -67,7 +67,7 @@ func match(root string, cfg config, m manifest, files []string, out *report) map
 	recorded := make(map[string]bool)
 
 	for _, e := range m.Entries {
-		if e.Recorder != "" && !isFile(under(root, filepath.Join(cfg.Recorders, e.Recorder))) {
+		if e.recorded() && !isFile(under(root, filepath.Join(cfg.Recorders, e.Recorder))) {
 			out.add(kindNoRecorder, "", e.Path, fmt.Sprintf("%s: there is no recorder %s",
 				cfg.Manifest, filepath.ToSlash(filepath.Join(cfg.Recorders, e.Recorder))))
 		}
@@ -78,7 +78,7 @@ func match(root string, cfg config, m manifest, files []string, out *report) map
 			}
 			used = true
 			matched[name] = append(matched[name], e.Path)
-			if e.Recorder != "" {
+			if e.recorded() {
 				recorded[name] = true
 			}
 		}
@@ -107,6 +107,9 @@ func compare(root, path string, recorded map[string]bool, out *report) error {
 		return fmt.Errorf("read compared paths: %w", err)
 	}
 	absRoot, err := filepath.Abs(root)
+	if err == nil {
+		absRoot, err = filepath.EvalSymlinks(absRoot)
+	}
 	if err != nil {
 		return fmt.Errorf("resolve root: %w", err)
 	}
@@ -118,7 +121,7 @@ func compare(root, path string, recorded map[string]bool, out *report) error {
 			continue
 		}
 		if filepath.IsAbs(name) {
-			if rel, err := filepath.Rel(absRoot, name); err == nil {
+			if rel, err := filepath.Rel(absRoot, physical(name)); err == nil {
 				name = rel
 			}
 		}
@@ -132,6 +135,19 @@ func compare(root, path string, recorded map[string]bool, out *report) error {
 		out.add(kindNotRecorded, name, "", name+" was compared and is not marked recorded")
 	}
 	return nil
+}
+
+// physical resolves the symlinks of the folders of an absolute path, as far as they exist. The last element is
+// kept: a tracked symlink is a fixture under its own name.
+func physical(path string) string {
+	dir, base := filepath.Dir(path), filepath.Base(path)
+	if dir == path {
+		return path
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		return filepath.Join(resolved, base)
+	}
+	return filepath.Join(physical(dir), base)
 }
 
 // missingFrom returns the sorted names of have that are not in other.
@@ -164,7 +180,8 @@ func fixtures(ctx context.Context, root string, cfg config) ([]string, error) {
 			files = append(files, name)
 		}
 	}
-	return files, nil
+	// An unmerged file is listed once for each index stage, one after the other.
+	return slices.Compact(files), nil
 }
 
 var stars = regexp.MustCompile(`\*\*|\*`)

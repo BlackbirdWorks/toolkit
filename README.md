@@ -52,6 +52,7 @@ To build from source instead of downloading a release binary, pass `version: sou
 | Releases | `release plan\|preflight\|publish\|verify-files\|verify-images\|prune` | Semver/fixed-major planning, draft publishing, cosign & attestation verification, image tagging |
 | Checks | `check gosum\|changes\|dockerfiles\|action-pins\|sbom\|sarif-normalize` | Verifies `go.sum`, pinned SHAs, exact SPDX SBOMs, Dockerfiles, and SARIF output |
 | Docker & Cache | `docker pull\|platform-digest\|verify-image\|verify-archives`, `cache trim\|cleanup` | Container pulling, verification, and CI cache cleanup |
+| Golden | `golden manifest` | Checks a golden fixture manifest against the tracked files and recorders |
 | GitHub | `github pr-comment\|issue-sync\|setup-go-env\|drift` | Sticky PR comments, tracking issue sync, Go temp/cache setup, and drift PRs |
 | Runner | `tool install`, `runner swap\|free-disk`, `dependabot safe` | Checksum-verified tool installs, runner disk/swap setup, Dependabot checks |
 

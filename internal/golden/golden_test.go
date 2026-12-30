@@ -5,9 +5,11 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -28,6 +30,22 @@ const (
 	answer = "crates/a/tests/answers/one.txt"
 	hand   = "crates/a/tests/fixtures/deep/in.yaml"
 )
+
+// conflict leaves name unmerged: one index entry for each of the three stages.
+func conflict(t *testing.T, root, name string) {
+	t.Helper()
+	hash, err := exec.Command("git", "-C", root, "rev-parse", ":"+name).Output()
+	require.NoError(t, err)
+	var stages strings.Builder
+	for stage := 1; stage <= 3; stage++ {
+		fmt.Fprintf(&stages, "100644 %s %d\t%s\n", strings.TrimSpace(string(hash)), stage, name)
+	}
+	git(t, root, "rm", "-q", "--cached", name)
+	cmd := exec.Command("git", "-C", root, "update-index", "--index-info")
+	cmd.Stdin = strings.NewReader(stages.String())
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, string(out))
+}
 
 // tree is a repository that passes; a nil value in changes removes a file, any other writes it.
 func tree(t *testing.T, changes map[string]*string) string {
@@ -83,11 +101,18 @@ func TestManifest(t *testing.T) {
 	tests := []struct {
 		name       string
 		changes    map[string]*string
+		unmerged   string
 		wantStdout string
 		wantStderr string
 		wantCode   int
 	}{
 		{name: "clean", wantStdout: summary},
+		{name: "unmerged file is one file", unmerged: rows, wantStdout: summary},
+		{
+			name:       "blank recorder is no recorder",
+			changes:    map[string]*string{"tools/manifest.yaml": text(manifestYAML + "    recorder: \"  \"\n")},
+			wantStdout: summary,
+		},
 		{
 			name:       "missing file",
 			changes:    map[string]*string{rows: nil},
@@ -137,6 +162,9 @@ func TestManifest(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			root := tree(t, tt.changes)
+			if tt.unmerged != "" {
+				conflict(t, root, tt.unmerged)
+			}
 			code, stdout, stderr := run(t, "--root", root, "--config", filepath.Join(root, "golden.yaml"))
 			assert.Equal(t, tt.wantCode, code)
 			assert.Equal(t, tt.wantStdout, stdout)
@@ -149,19 +177,42 @@ func TestManifestCompared(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name       string
-		compared   func(root string) string
+		compared   func(root, link string) string
+		linkedRoot bool
 		wantStderr string
 		wantCode   int
 	}{
 		{
 			name: "same, relative and absolute",
-			compared: func(root string) string {
+			compared: func(root, _ string) string {
 				return "./" + rows + "\r\n\n" + filepath.Join(root, answer) + "\n"
 			},
 		},
 		{
+			name:       "linked root, physical paths",
+			linkedRoot: true,
+			compared: func(root, _ string) string {
+				return filepath.Join(root, rows) + "\n" + filepath.Join(root, answer) + "\n"
+			},
+		},
+		{
+			name: "physical root, linked paths",
+			compared: func(_, link string) string {
+				return filepath.Join(link, rows) + "\n" + filepath.Join(link, answer) + "\n"
+			},
+		},
+		{
+			name:       "linked root, path in a missing folder",
+			linkedRoot: true,
+			compared: func(root, _ string) string {
+				return rows + "\n" + answer + "\n" + filepath.Join(root, "crates/gone/tests/x") + "\n"
+			},
+			wantCode:   1,
+			wantStderr: "::error::crates/gone/tests/x was compared and is not marked recorded\n",
+		},
+		{
 			name:     "not compared and not recorded",
-			compared: func(string) string { return rows + "\n" + hand + "\n" },
+			compared: func(string, string) string { return rows + "\n" + hand + "\n" },
 			wantCode: 1,
 			wantStderr: "::error::" + answer + " is marked recorded and was not compared\n" +
 				"::error::" + hand + " was compared and is not marked recorded\n",
@@ -171,9 +222,15 @@ func TestManifestCompared(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			root := tree(t, nil)
+			link := filepath.Join(t.TempDir(), "link")
+			require.NoError(t, os.Symlink(root, link))
 			list := filepath.Join(t.TempDir(), "compared")
-			require.NoError(t, os.WriteFile(list, []byte(tt.compared(root)), 0o600))
-			code, _, stderr := run(t, "--root", root, "--config", filepath.Join(root, "golden.yaml"),
+			require.NoError(t, os.WriteFile(list, []byte(tt.compared(root, link)), 0o600))
+			given := root
+			if tt.linkedRoot {
+				given = link
+			}
+			code, _, stderr := run(t, "--root", given, "--config", filepath.Join(root, "golden.yaml"),
 				"--compared", list)
 			assert.Equal(t, tt.wantCode, code)
 			assert.Equal(t, tt.wantStderr, stderr)

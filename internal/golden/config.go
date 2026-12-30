@@ -34,6 +34,11 @@ type entry struct {
 	Reason   string `yaml:"reason"`
 }
 
+// recorded reports whether a program records the fixtures of the entry.
+func (e entry) recorded() bool { return !blank(e.Recorder) }
+
+func blank(s string) bool { return strings.TrimSpace(s) == "" }
+
 func loadConfig(path string) (config, error) {
 	var cfg config
 	if err := decodeFile(path, &cfg); err != nil {
@@ -57,7 +62,7 @@ func loadManifest(path string) (manifest, error) {
 		if e.Path == "" {
 			return m, fmt.Errorf("%s: entry %d has no path", path, i+1)
 		}
-		if (strings.TrimSpace(e.Recorder) == "") == (strings.TrimSpace(e.Reason) == "") {
+		if e.recorded() != blank(e.Reason) {
 			return m, fmt.Errorf("%s: entry %d (%s): want a recorder or a reason, not both", path, i+1, e.Path)
 		}
 	}
