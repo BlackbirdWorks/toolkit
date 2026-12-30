@@ -219,8 +219,8 @@ func (r *recorder) all(ctx context.Context) error {
 
 // command runs one recorder. A recorder that fails leaves every output unrecorded.
 func (r *recorder) command(ctx context.Context, c command) (err error) {
-	r.vars["out"] = filepath.Join(r.vars["work"], "out", c.Name)
-	if err = os.MkdirAll(r.vars["out"], 0o750); err != nil {
+	// a new directory each time: no recorder passes on the files of another
+	if r.vars["out"], err = os.MkdirTemp(r.vars["work"], "out-"); err != nil {
 		return fmt.Errorf("create output directory: %w", err)
 	}
 	var placed []string
@@ -309,9 +309,9 @@ func (r *recorder) step(ctx context.Context, s step) (err error) {
 		cmd.Stdout = r.rt.Stderr
 	}
 	if s.Stdin != "" {
-		in, err := os.Open(under(r.flags.Root, r.expand(s.Stdin)))
-		if err != nil {
-			return fmt.Errorf("stdin: %w", err)
+		in, openErr := os.Open(under(r.flags.Root, r.expand(s.Stdin)))
+		if openErr != nil {
+			return fmt.Errorf("stdin: %w", openErr)
 		}
 		defer func() { _ = in.Close() }()
 		cmd.Stdin = in
@@ -321,9 +321,9 @@ func (r *recorder) step(ctx context.Context, s step) (err error) {
 	case s.Capture != "":
 		cmd.Stdout = &captured
 	case s.Stdout != "":
-		out, err := os.Create(under(r.flags.Root, r.expand(s.Stdout)))
-		if err != nil {
-			return fmt.Errorf("stdout: %w", err)
+		out, createErr := os.Create(under(r.flags.Root, r.expand(s.Stdout)))
+		if createErr != nil {
+			return fmt.Errorf("stdout: %w", createErr)
 		}
 		defer func() { err = errors.Join(err, out.Close()) }()
 		cmd.Stdout = out
@@ -446,7 +446,11 @@ func (r *recorder) file(tree, recorded string) (state, detail string) {
 // difference describes the first line that differs, leaving out the ignored lines.
 func (r *recorder) difference(tree, recorded []byte) string {
 	lines := func(data []byte) []string {
-		all := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+		text := strings.TrimSuffix(string(data), "\n")
+		if text == "" {
+			return nil
+		}
+		all := strings.Split(text, "\n")
 		return slices.DeleteFunc(all, func(l string) bool { return r.ignore != nil && r.ignore.MatchString(l) })
 	}
 	a, b := lines(tree), lines(recorded)

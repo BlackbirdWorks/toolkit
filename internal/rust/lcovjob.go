@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
 
 	"github.com/blackbirdworks/toolkit/internal/proc"
@@ -239,6 +240,7 @@ func (c *CoverageTestCmd) gatedRuns(cfg coverageConfig, job coverageJob) ([][]st
 
 	named := fmt.Sprintf("feature = %q", cfg.Feature)
 	gate := "#![cfg(" + named + ")]"
+	mention := regexp.MustCompile(`feature\s*=\s*` + regexp.QuoteMeta(fmt.Sprintf("%q", cfg.Feature)))
 	targets := make(map[string][]string)
 	for _, file := range files {
 		data, err := os.ReadFile(file)
@@ -248,7 +250,7 @@ func (c *CoverageTestCmd) gatedRuns(cfg coverageConfig, job coverageJob) ([][]st
 		lines := strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
 		if !slices.Contains(lines, gate) {
 			// a file that names the feature in any other form would be left out without a word
-			if bytes.Contains(data, []byte(named)) {
+			if mention.Match(data) {
 				return nil, fmt.Errorf(
 					"%s names the %s feature but is not gated by the line %s",
 					file,
@@ -266,7 +268,10 @@ func (c *CoverageTestCmd) gatedRuns(cfg coverageConfig, job coverageJob) ([][]st
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", file, err)
 		}
-		crate := filepath.Base(filepath.Dir(filepath.Dir(abs)))
+		crate, err := packageName(filepath.Dir(filepath.Dir(abs)))
+		if err != nil {
+			return nil, err
+		}
 		targets[crate] = append(targets[crate], "--test", name)
 	}
 	if len(targets) == 0 {
@@ -289,6 +294,23 @@ func (c *CoverageTestCmd) gatedRuns(cfg coverageConfig, job coverageJob) ([][]st
 		runs = append(runs, args)
 	}
 	return runs, nil
+}
+
+// packageName reads the name that cargo knows the crate in dir by.
+func packageName(dir string) (string, error) {
+	var manifest struct {
+		Package struct {
+			Name string `toml:"name"`
+		} `toml:"package"`
+	}
+	path := filepath.Join(dir, "Cargo.toml")
+	if _, err := toml.DecodeFile(path, &manifest); err != nil {
+		return "", fmt.Errorf("read %s: %w", path, err)
+	}
+	if manifest.Package.Name == "" {
+		return "", fmt.Errorf("%s has no package name", path)
+	}
+	return manifest.Package.Name, nil
 }
 
 func testFiles(root string, patterns []string) ([]string, error) {

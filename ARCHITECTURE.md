@@ -130,6 +130,8 @@ feature: emulator                  # test files behind `#![cfg(feature = "emulat
 tests: [crates/*/tests/*.rs]
 env: [LLVM_PROFILE_FILE_NAME=app-%p-%m%c.profraw]
 testArgs: [--nocapture]            # for gated jobs
+# a gated run enables <package>/<feature> (the [package] name) and keeps --workspace, so that features
+# resolve as in the job "test"; a same-named ungated test target of another crate runs too
 jobs:
   - name: test                     # every test of the workspace
   - {name: emulator, gated: true, skip: "^differential$"}
@@ -137,7 +139,15 @@ jobs:
   - {name: provider-tests, run: [provider_tests/run.sh]}   # needs `sh`
 ```
 
-`check secrets-selftest` reads `split` (removed from every line before it is written, so that the file matches no rule), `requireRules` (a regular expression over rule ids), and the lists `found` and `clean` of `{name, file, lines}`.
+`check secrets-selftest` reads `requireRules` (a regular expression over rule ids) and the lists `found` and `clean` of `{name, file, content}`. `content` is the whole file in base64 (standard encoding), so that the config holds no secret-shaped text; it is decoded before the file is written and scanned. A value that is empty or not base64 is a config error that names the entry and does not print the value. Each `found` entry needs a finding in its own file. With `requireRules`, the rules of the gitleaks config itself are required (not the built-in ones of `useDefault`), and `[extend]` with `path` or `url` is refused.
+
+```yaml
+requireRules: "^generic-"
+found:
+  - {name: example, file: a.txt, content: ZXhhbXBsZQo=}   # "example"; encode with base64
+clean:
+  - {name: placeholder, file: b.txt, content: aGFybWxlc3MK}
+```
 
 ### Golden recorders
 
@@ -147,7 +157,8 @@ jobs:
 refFile: tools/golden/source.pin   # {ref} when --ref is not given
 ignore: '^\{"source":'            # lines that are not compared
 env: [GOWORK=off]
-setup:                             # a failure ends the run
+setup:                             # a failure ends the run; {work} starts empty
+  - {run: [git, clone, -q, "{root}/../source", "{work}/src"]}
   - {run: [git, -C, "{work}/src", rev-parse, HEAD], capture: resolved}
 commands:
   - name: rows                     # a failure leaves only its outputs unrecorded
@@ -160,7 +171,7 @@ commands:
       - {path: "tests/answers/*.txt", from: "{work}/src/answers", ignoreExtra: true}
 ```
 
-`{root}`, `{work}` (temporary, removed after the run), `{out}` (one per command), `{ref}` and captured names are replaced in steps, copies and `from`. Steps run without a shell, relative to the root unless `dir` says otherwise. A missing final newline is not a difference.
+`{root}`, `{work}` (temporary, removed after the run), `{out}` (a new one for each command), `{ref}` and captured names are replaced in steps, copies and `from`. Steps run without a shell, relative to the root unless `dir` says otherwise. A missing final newline is not a difference.
 
 ## Sharding Semantics
 

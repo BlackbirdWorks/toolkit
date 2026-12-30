@@ -91,6 +91,20 @@ func TestDrift(t *testing.T) {
 			stdout: []string{`FAIL data/rows.jsonl: differs at compared line 2: tree "3", recorded "2"`},
 		},
 		{
+			name: "only ignored lines against nothing",
+			changes: map[string]string{
+				"golden.yaml":     strings.Replace(runYAML, `"printf `, `"true || printf `, 1),
+				"data/meta.jsonl": "{\"version\":\"old\"}\n",
+			},
+			stdout: []string{"same data/meta.jsonl"},
+		},
+		{
+			name: "recorders do not share an output directory", code: 1,
+			changes: with("  - name: trees\n", "  - name: ./rows\n    steps: [{run: [\"true\"]}]\n"+
+				"    outputs: [{path: data/rows.jsonl}]\n  - name: trees\n"),
+			stdout: []string{"FAIL data/rows.jsonl: no rows were recorded"},
+		},
+		{
 			name: "shorter", changes: map[string]string{"data/rows.jsonl": "1\n"}, code: 1,
 			stdout: []string{"tree ends"},
 		},

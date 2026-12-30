@@ -38,6 +38,8 @@ func workspace(t *testing.T, files map[string]string) string {
 	t.Helper()
 	all := map[string]string{
 		"jobs.yaml":                      jobsYAML,
+		"crates/a/Cargo.toml":            "[package]\nname = \"relay-a\"\n",
+		"crates/b/Cargo.toml":            "[package]\nname = \"b\"\n",
 		"crates/b/tests/emu.rs":          gatedLine,
 		"crates/a/tests/other.rs":        "// x\r\n" + strings.TrimSpace(gatedLine) + "\r\n",
 		"crates/a/tests/differential.rs": gatedLine,
@@ -82,10 +84,10 @@ func TestCoverageJobs(t *testing.T) {
 	}{
 		{job: "test", want: []string{"from-config llvm-cov --no-report --locked --workspace\n"}},
 		{job: "emulator", want: []string{
-			gated + "a/emulator --test other -- --nocapture\n",
 			gated + "b/emulator --test emu -- --nocapture\n",
+			gated + "relay-a/emulator --test other -- --nocapture\n",
 		}},
-		{job: "differential", want: []string{gated + "a/emulator --test differential -- --nocapture\n"}},
+		{job: "differential", want: []string{gated + "relay-a/emulator --test differential -- --nocapture\n"}},
 		{job: "provider-tests", want: []string{"run from-config /built/llvm-cov-target yes\n"}},
 	}
 	for _, tc := range tests {
@@ -129,6 +131,18 @@ func TestCoverageJobFailures(t *testing.T) {
 		{
 			name: "other gate", job: "emulator", code: 2, want: "not gated by the line",
 			files: map[string]string{"crates/a/tests/bad.rs": `#[cfg(feature = "emulator")]`},
+		},
+		{
+			name: "compact gate", job: "emulator", code: 2, want: "not gated by the line",
+			files: map[string]string{"crates/a/tests/bad.rs": `#![cfg(feature="emulator")]`},
+		},
+		{
+			name: "no manifest of the crate", job: "emulator", code: 2, want: "Cargo.toml",
+			files: map[string]string{"crates/c/tests/x.rs": gatedLine},
+		},
+		{
+			name: "crate without a name", job: "emulator", code: 2, want: "no package name",
+			files: map[string]string{"crates/a/Cargo.toml": "[workspace]\n"},
 		},
 		{
 			name: "nothing selected", job: "differential", code: 2, want: "no test file",
