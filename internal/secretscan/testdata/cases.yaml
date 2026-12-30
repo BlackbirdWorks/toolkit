@@ -1,13 +1,12 @@
-split: "~~"
 requireRules: "^generic-"
 found:
   - name: one
     file: a.txt
-    lines: ["pla~~nted"]
+    content: cGxhbnRlZAo=
   - name: two
     file: .github/b.txt
-    lines: ["plan~~ted"]
+    content: cGxhbnRlZAo=
 clean:
   - name: ok
     file: c.txt
-    lines: ["harmless"]
+    content: aGFybWxlc3MK

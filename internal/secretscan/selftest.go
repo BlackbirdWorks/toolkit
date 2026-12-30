@@ -5,6 +5,7 @@ package secretscan
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,8 +24,6 @@ import (
 
 // samples is the file that lists the planted shapes.
 type samples struct {
-	// Split is removed from every line before it is written, so that the file itself matches no rule.
-	Split string `yaml:"split"`
 	// RequireRules selects the rule ids of the gitleaks config that at least one shape must hit.
 	RequireRules string `yaml:"requireRules"`
 	// Found are shapes that must give a finding.
@@ -34,10 +33,17 @@ type samples struct {
 }
 
 type sample struct {
-	Name  string   `yaml:"name"`
-	File  string   `yaml:"file"`
-	Lines []string `yaml:"lines"`
+	Name string `yaml:"name"`
+	File string `yaml:"file"`
+	// Content is the whole file, base64 (standard encoding) so that the list itself matches no rule and
+	// holds no secret-shaped text. It is decoded before the file is written and scanned.
+	Content string `yaml:"content"`
+
+	data []byte
 }
+
+// destination is where the sample is written, below the directory of its list.
+func (s sample) destination() string { return filepath.Join(s.Name, s.File) }
 
 type finding struct {
 	RuleID    string `json:"RuleID"`
@@ -129,12 +135,12 @@ func (c *Cmd) test(ctx context.Context) (report, error) {
 
 	pos, neg := filepath.Join(work, "found"), filepath.Join(work, "clean")
 	for _, shape := range s.Found {
-		if err = plant(filepath.Join(pos, shape.Name), shape, s.Split); err != nil {
+		if err = plant(pos, shape); err != nil {
 			return rep, err
 		}
 	}
 	for _, shape := range s.Clean {
-		if err = plant(filepath.Join(neg, shape.Name), shape, s.Split); err != nil {
+		if err = plant(neg, shape); err != nil {
 			return rep, err
 		}
 	}
@@ -144,9 +150,9 @@ func (c *Cmd) test(ctx context.Context) (report, error) {
 		return rep, err
 	}
 	for _, shape := range s.Found {
-		n, dir := 0, "/"+filepath.ToSlash(filepath.Join("found", shape.Name))+"/"
+		n, planted := 0, filepath.Join(pos, shape.destination())
 		for _, f := range found {
-			if strings.Contains(filepath.ToSlash(f.File), dir) {
+			if filepath.Clean(f.File) == planted {
 				n++
 			}
 		}
@@ -217,7 +223,7 @@ func load(path string) (samples, error) {
 	}
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
-	if err := dec.Decode(&s); err != nil {
+	if err = dec.Decode(&s); err != nil {
 		return s, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if len(s.Found) == 0 {
@@ -225,25 +231,38 @@ func load(path string) (samples, error) {
 	}
 	for _, list := range [][]sample{s.Found, s.Clean} {
 		seen := map[string]bool{}
-		for _, shape := range list {
+		for i, shape := range list {
 			switch {
 			case !filepath.IsLocal(shape.Name) || !filepath.IsLocal(shape.File):
 				return s, fmt.Errorf(
 					"shape %q: name and file must be relative paths below the work directory",
 					shape.Name,
 				)
-			case seen[shape.Name+"/"+shape.File]:
-				return s, fmt.Errorf("shape %q lists %s twice", shape.Name, shape.File)
+			case seen[shape.destination()]:
+				return s, fmt.Errorf("shape %q writes %s twice", shape.Name, shape.destination())
 			}
-			seen[shape.Name+"/"+shape.File] = true
+			seen[shape.destination()] = true
+			// the decode error is dropped: nothing of the value may be printed
+			if list[i].data, err = base64.StdEncoding.DecodeString(shape.Content); err != nil {
+				return s, fmt.Errorf("shape %q: content is not base64 (standard encoding)", shape.Name)
+			}
+			if len(list[i].data) == 0 {
+				return s, fmt.Errorf("shape %q: content is empty", shape.Name)
+			}
 		}
 	}
 	return s, nil
 }
 
-// requiredRules lists the rule ids of the gitleaks config that match pattern.
+// requiredRules lists the rule ids of the gitleaks config that match pattern. The built-in rules of
+// useDefault are gitleaks' own and are not required; rules of an extended file cannot be checked, so
+// such a config is refused.
 func requiredRules(path, pattern string) ([]string, error) {
 	var cfg struct {
+		Extend struct {
+			Path string `toml:"path"`
+			URL  string `toml:"url"`
+		} `toml:"extend"`
 		Rules []struct {
 			ID string `toml:"id"`
 		} `toml:"rules"`
@@ -253,6 +272,9 @@ func requiredRules(path, pattern string) ([]string, error) {
 	}
 	if pattern == "" {
 		return nil, nil
+	}
+	if cfg.Extend.Path != "" || cfg.Extend.URL != "" {
+		return nil, fmt.Errorf("%s: requireRules cannot cover the rules of [extend] path or url", path)
 	}
 	re, err := regexp.Compile(pattern)
 	if err != nil {
@@ -270,19 +292,12 @@ func requiredRules(path, pattern string) ([]string, error) {
 	return ids, nil
 }
 
-func plant(dir string, shape sample, split string) error {
-	path := filepath.Join(dir, shape.File)
+func plant(dir string, shape sample) error {
+	path := filepath.Join(dir, shape.destination())
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return fmt.Errorf("plant %s: %w", shape.Name, err)
 	}
-	var text strings.Builder
-	for _, line := range shape.Lines {
-		if split != "" {
-			line = strings.ReplaceAll(line, split, "")
-		}
-		text.WriteString(line + "\n")
-	}
-	if err := os.WriteFile(path, []byte(text.String()), 0o600); err != nil {
+	if err := os.WriteFile(path, shape.data, 0o600); err != nil {
 		return fmt.Errorf("plant %s: %w", shape.Name, err)
 	}
 	return nil

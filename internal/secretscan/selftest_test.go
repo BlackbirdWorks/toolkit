@@ -64,40 +64,80 @@ func TestSelftest(t *testing.T) {
 		code     int
 		stdout   []string
 		stderr   string
+		absent   string
 	}{
 		{name: "passes", code: 0, stdout: []string{
 			"ok   one: 1 finding(s)", "ok   two: 1 finding(s)",
 			"ok   rule generic-planted: hit", "ok   placeholder and innocent forms: 0 findings",
 		}},
 		{
-			name: "missed shape", cases: with("plan~~ted", "nothing"), code: 1,
+			name: "missed shape",
+			code: 1,
+			cases: with(
+				"file: .github/b.txt\n    content: cGxhbnRlZAo=",
+				"file: .github/b.txt\n    content: bm90aGluZwo=",
+			),
 			stdout: []string{"FAIL two: no finding"},
 		},
 		{
-			name: "innocent form found", cases: with("harmless", "planted"), code: 1,
+			name: "innocent form found", cases: with("aGFybWxlc3MK", "cGxhbnRlZAo="), code: 1,
 			stdout: []string{"FAIL placeholder and innocent forms: ok/c.txt:1 generic-planted"},
 		},
 		{
 			name: "rule not reached", config: gitleaksTOML + "[[rules]]\nid = \"generic-dead\"\n", code: 1,
 			stdout: []string{"FAIL rule generic-dead: no planted shape reaches it"},
 		},
-		{name: "no clean files", cases: "found: [{name: a, file: f, lines: [planted]}]\n", code: 0},
+		{name: "no clean files", cases: "found: [{name: a, file: f, content: cGxhbnRlZAo=}]\n", code: 0},
 		{name: "scanner fails", gitleaks: "#!/bin/sh\necho broke >&2\nexit 1\n", code: 2, stderr: "broke"},
 		{name: "no report", gitleaks: "#!/bin/sh\n", code: 2, stderr: "read gitleaks report"},
 		{
 			name: "bad report", code: 2, stderr: "parse gitleaks report",
 			gitleaks: "#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = -r ] && echo no > \"$2\"; shift; done\n",
 		},
-		{name: "not yaml", cases: "split: [\n", code: 2, stderr: "parse"},
+		{name: "not yaml", cases: "found: [\n", code: 2, stderr: "parse"},
 		{name: "empty list", cases: "found: []\n", code: 2, stderr: "no shape"},
 		{name: "escaping name", cases: "found: [{name: ../a, file: f}]\n", code: 2, stderr: "relative paths"},
-		{name: "duplicate", cases: "found: [{name: a, file: f}, {name: a, file: f}]\n", code: 2, stderr: "twice"},
+		{
+			name:   "duplicate",
+			cases:  "found: [{name: a, file: f, content: cGxhbnRlZAo=}, {name: a, file: ./f}]\n",
+			code:   2,
+			stderr: "twice",
+		},
+		{
+			name: "duplicate across names", code: 2, stderr: "twice",
+			cases: "found: [{name: a/b, file: c, content: cGxhbnRlZAo=}, {name: a, file: b/c}]\n",
+		},
+		{
+			name:   "finding of another file",
+			code:   1,
+			stdout: []string{"FAIL one: no finding", "ok   one/two: 1"},
+			cases:  "found: [{name: one, file: a.txt, content: aGFybWxlc3MK}, {name: one/two, file: b.txt, content: cGxhbnRlZAo=}]\n",
+		},
+		{
+			name: "invalid base64", code: 2, stderr: `shape "a": content is not base64`, absent: "not*base64",
+			cases: "found: [{name: a, file: f, content: 'not*base64'}]\n",
+		},
+		{
+			name: "invalid base64 in clean", code: 2, stderr: `shape "c": content is not base64`,
+			cases: "found: [{name: a, file: f, content: cGxhbnRlZAo=}]\nclean: [{name: c, file: f, content: abc}]\n",
+		},
+		{
+			name:   "empty sample",
+			cases:  "found: [{name: a, file: f, content: ''}]\n",
+			code:   2,
+			stderr: `shape "a": content is empty`,
+		},
+		{name: "split form", cases: "split: x\nfound: [{name: a, file: f}]\n", code: 2, stderr: "split"},
+		{
+			name: "extended file", config: "[extend]\npath = 'base.toml'\n" + gitleaksTOML, code: 2,
+			stderr: "extend",
+		},
 		{name: "bad config", config: "[[", code: 2, stderr: "read gitleaks config"},
 		{name: "no rule matches", config: "title = 'x'\n", code: 2, stderr: "matches no rule"},
 		{name: "bad pattern", cases: with("^generic-", "("), code: 2, stderr: "requireRules"},
 		{
 			name:   "file and folder clash",
-			cases:  "found: [{name: a, file: f}, {name: a, file: f/g}]\n",
+			cases:  "found: [{name: a, file: f, content: cGxhbnRlZAo=}, {name: a, file: f/g, content: cGxhbnRlZAo=}]\n",
 			code:   2,
 			stderr: "plant",
 		},
@@ -123,6 +163,9 @@ func TestSelftest(t *testing.T) {
 				assert.Contains(t, stdout, want)
 			}
 			assert.Contains(t, stderr, tc.stderr)
+			if tc.absent != "" {
+				assert.NotContains(t, stdout+stderr, tc.absent)
+			}
 		})
 	}
 }
