@@ -1,0 +1,31 @@
+manifest: tools/manifest.yaml
+recorders: tools
+files:
+  - data/**
+exclude: ["**README.md"]
+refFile: tools/pin
+ignore: '^\{"version":'
+env: [MARK=top]
+setup:
+  - run: [sh, -c, "echo resolved-$0", "{ref}"]
+    capture: resolved
+commands:
+  - name: rows
+    copy:
+      - {from: tools/input, to: "{work}/input"}
+    steps:
+      - run: [sh, -c, "cat > rows.jsonl; cp rows.jsonl \"$0\"", "{out}/rows.jsonl"]
+        dir: "{work}/input"
+        stdin: tools/input/rows.jsonl
+      - run: [sh, -c, "printf '{\"version\":\"%s\"}\\n%s\\n' \"$0\" \"$MARK\"", "{resolved}"]
+        stdout: "{out}/meta.jsonl"
+    outputs:
+      - {path: data/rows.jsonl}
+      - {path: data/meta.jsonl}
+  - name: trees
+    steps:
+      - run: [sh, -c, "cp -r tools/input/set \"$0/set\"; cp tools/input/set/*.txt \"$0\"", "{out}"]
+    outputs:
+      - path: data/set/
+        exclude: ["**README.md"]
+      - path: data/answers/*.txt

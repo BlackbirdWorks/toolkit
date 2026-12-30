@@ -12,17 +12,17 @@ import (
 // Cmd groups all Rust-specific toolkit subcommands.
 type Cmd struct {
 	PGO            PGOCmd                    `cmd:"" help:"Rust profile-guided optimisation (instrument, train, build, ship, check, measure, adopt)."`
-	Fuzz           FuzzCmd               `cmd:"" help:"Discover, run, and merge corpora for cargo-fuzz targets."`
-	Coverage       CoverageCmd           `cmd:"" help:"Merge and report LCOV coverage profiles (cargo llvm-cov)."`
+	Fuzz           FuzzCmd                   `cmd:"" help:"Discover, run, and merge corpora for cargo-fuzz targets."`
+	Coverage       CoverageCmd               `cmd:"" help:"Merge and report LCOV coverage profiles (cargo llvm-cov)."`
 	ExportBinaries release.ExportBinariesCmd `cmd:"" help:"Copy GoReleaser-built binaries into <out>/<triple>/<name>." name:"export-binaries"`
 	ImportBinary   release.ImportBinaryCmd   `cmd:"" help:"Place a prebuilt binary into target/<triple>/release/<name> for GoReleaser." name:"import-binary"`
 }
 
 // FuzzCmd wraps fuzz subcommands with lang defaulted to "rust".
 type FuzzCmd struct {
-	List   FuzzListCmd `cmd:"" help:"Discover Rust cargo-fuzz targets."`
-	Run    FuzzRunCmd  `cmd:"" help:"Run Rust cargo-fuzz targets." name:"run"`
-	Corpus fuzz.CorpusCmd  `cmd:"" help:"Manage persisted Rust fuzz corpora."`
+	List   FuzzListCmd    `cmd:"" help:"Discover Rust cargo-fuzz targets."`
+	Run    FuzzRunCmd     `cmd:"" help:"Run Rust cargo-fuzz targets." name:"run"`
+	Corpus fuzz.CorpusCmd `cmd:"" help:"Manage persisted Rust fuzz corpora."`
 }
 
 // FuzzListCmd runs fuzz list with lang="rust".
@@ -55,7 +55,7 @@ func (c *FuzzRunCmd) Run(rt *runtime.Runtime) error {
 type CoverageCmd struct {
 	Merge  CoverageMergeCmd  `cmd:"" help:"Merge LCOV tracefiles."`
 	Report CoverageReportCmd `cmd:"" help:"Report LCOV coverage and enforce thresholds."`
-	Test   CoverageTestCmd       `cmd:"" help:"Run one instrumented test job and write its lcov file."`
+	Test   CoverageTestCmd   `cmd:"" help:"Run one instrumented test job and write its lcov file."`
 }
 
 // CoverageMergeCmd merges LCOV tracefiles.

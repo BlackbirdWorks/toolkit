@@ -36,29 +36,37 @@ type report struct {
 }
 
 func (c *ManifestCmd) check(ctx context.Context) (report, error) {
-	out := report{Problems: []problem{}}
-	cfg, err := loadConfig(c.Config)
+	out, recorded, err := c.entries(ctx)
 	if err != nil {
 		return out, err
 	}
-	m, err := loadManifest(under(c.Root, cfg.Manifest))
-	if err != nil {
-		return out, err
-	}
-	files, err := fixtures(ctx, c.Root, cfg)
-	if err != nil {
-		return out, err
-	}
-
-	recorded := match(c.Root, cfg, m, files, &out)
-	out.Recorded, out.Others = len(recorded), len(files)-len(recorded)
-
 	if c.Compared != "" {
 		if err := compare(c.Root, c.Compared, recorded, &out); err != nil {
 			return out, err
 		}
 	}
 	return out, nil
+}
+
+// entries checks the manifest against the tracked files and returns the recorded ones.
+func (c *ManifestCmd) entries(ctx context.Context) (report, map[string]bool, error) {
+	out := report{Problems: []problem{}}
+	cfg, err := loadConfig(c.Config)
+	if err != nil {
+		return out, nil, err
+	}
+	m, err := loadManifest(under(c.Root, cfg.Manifest))
+	if err != nil {
+		return out, nil, err
+	}
+	files, err := fixtures(ctx, c.Root, cfg)
+	if err != nil {
+		return out, nil, err
+	}
+
+	recorded := match(c.Root, cfg, m, files, &out)
+	out.Recorded, out.Others = len(recorded), len(files)-len(recorded)
+	return out, recorded, nil
 }
 
 // match adds the problems of the entries and files to out and returns the recorded files.

@@ -118,6 +118,8 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit github setup-go-env` | Temp/cache env setup (`--sudo`, `--vars`) |
 | `toolkit github drift` | Detect drift in generated files and fail or open/update a signed PR |
 | `toolkit golden manifest` | `semaffore/tools/golden/manifest.py` (every tracked fixture is named by one manifest entry, every entry names a file and an existing recorder; with `--compared`, the recorded files are the compared ones) |
+| `toolkit golden drift` | `semaffore/tools/golden/drift.sh` (run the recorders of the config, compare each fixture with the tree, report per file, then check the manifest; `--ref`, `--only`, `--json`). `differential.sh` is a second config of the same command |
+| `toolkit golden refresh` | `drift.sh --record` and the run step of `bootstrap/refresh.sh` (the same run, writing the fixtures that differ) |
 
 ### Configs of the CI test commands
 
@@ -136,6 +138,29 @@ jobs:
 ```
 
 `check secrets-selftest` reads `split` (removed from every line before it is written, so that the file matches no rule), `requireRules` (a regular expression over rule ids), and the lists `found` and `clean` of `{name, file, lines}`.
+
+### Golden recorders
+
+`golden drift` and `golden refresh` read the `golden manifest` config file plus:
+
+```yaml
+refFile: tools/golden/source.pin   # {ref} when --ref is not given
+ignore: '^\{"source":'            # lines that are not compared
+env: [GOWORK=off]
+setup:                             # a failure ends the run
+  - {run: [git, -C, "{work}/src", rev-parse, HEAD], capture: resolved}
+commands:
+  - name: rows                     # a failure leaves only its outputs unrecorded
+    copy: [{from: tools/golden/rows, to: "{work}/rows"}]   # removed afterwards
+    steps:                         # run, dir, env, stdin, stdout, capture
+      - {run: [go, run, ., "{out}"], dir: "{work}/rows"}
+    outputs:
+      - {path: tests/golden/rows.jsonl}                  # from: "{out}/rows.jsonl"
+      - {path: tests/golden/cache/, exclude: ["**README.md"]}   # a folder, both ways
+      - {path: "tests/answers/*.txt", from: "{work}/src/answers", ignoreExtra: true}
+```
+
+`{root}`, `{work}` (temporary, removed after the run), `{out}` (one per command), `{ref}` and captured names are replaced in steps, copies and `from`. Steps run without a shell, relative to the root unless `dir` says otherwise. A missing final newline is not a difference.
 
 ## Sharding Semantics
 
