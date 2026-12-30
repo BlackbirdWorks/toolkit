@@ -184,7 +184,7 @@ func TestCheckGoSumFile(t *testing.T) {
 				require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
 			}
 
-			bad, err := check.CheckGoSumFile(path)
+			bad, err := check.GoSumFile(path)
 			if tc.wantErr {
 				require.Error(t, err)
 				return

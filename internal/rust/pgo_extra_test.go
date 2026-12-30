@@ -107,14 +107,14 @@ func TestPGO_ExtraPaths(t *testing.T) {
 		out := filepath.Join(dir, "merged.info")
 		require.NoError(t, os.WriteFile(in, []byte("SF:src/lib.rs\nDA:1,1\nend_of_record\n"), 0o600))
 		rt, _, _ := makeRT("")
-		mc := &rust.RustCoverageMergeCmd{}
+		mc := &rust.CoverageMergeCmd{}
 		mc.Profiles = []string{in}
 		mc.Output = out
 		require.NoError(t, mc.Run(rt))
 		_, err := os.Stat(out)
 		assert.NoError(t, err)
 
-		fr := &rust.RustFuzzRunCmd{}
+		fr := &rust.FuzzRunCmd{}
 		fr.Dir = dir
 		fr.Target = "missing"
 		require.Error(t, fr.Run(rt))

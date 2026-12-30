@@ -185,7 +185,7 @@ done
 		require.NoError(t, os.MkdirAll(filepath.Join(dir, "fuzz/fuzz_targets"), 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "fuzz/fuzz_targets/alpha.rs"), nil, 0o600))
 		rt, stdout, _ := makeRT("")
-		fl := &rust.RustFuzzListCmd{}
+		fl := &rust.FuzzListCmd{}
 		fl.Dir = dir
 		fl.Format = "text"
 		require.NoError(t, fl.Run(rt))
@@ -194,7 +194,7 @@ done
 		lcovPath := filepath.Join(dir, "cov.info")
 		require.NoError(t, os.WriteFile(lcovPath, []byte("SF:crates/a/src/lib.rs\nDA:1,1\nend_of_record\n"), 0o600))
 		rt2, stdout2, _ := makeRT("")
-		rc := &rust.RustCoverageReportCmd{}
+		rc := &rust.CoverageReportCmd{}
 		rc.Profiles = []string{lcovPath}
 		rc.Root = dir
 		require.NoError(t, rc.Run(rt2))

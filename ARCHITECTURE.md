@@ -52,7 +52,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 
 | Group | Subcommands |
 |---|---|
-| `toolkit rust` | `pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure`, `fuzz list\|run\|corpus merge`, `coverage merge\|report`, `export-binaries`, `import-binary` |
+| `toolkit rust` | `pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure`, `fuzz list\|run\|corpus merge`, `coverage merge\|report\|test`, `export-binaries`, `import-binary` |
 | `toolkit go` | `pgo changed\|validate`, `lint changed\|modimpact`, `shard packages\|tests\|groups`, `coverage merge\|report\|check-head`, `fuzz list\|run`, `setup-env`, `cache-trim`, `check gosum\|sarif-normalize` |
 
 ## CLI Command Reference
@@ -63,6 +63,8 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit coverage merge` | Go profile merge (`gopherstack/cmd/covmerge`) and LCOV tracefile merge (`--format auto\|go\|lcov`) |
 | `toolkit coverage report` | Go & LCOV coverage report, Cobertura XML, Codecov sync, diff coverage, custom `--title`/`--header-file`, per-package/per-file thresholds (`--package-min` and `--file-min` gate line coverage; `--config` thresholds gate statement coverage for Go profiles and line coverage for LCOV), LCOV `--include`/`--show-excluded`/`--group-depth`/`--compare`/`--files-under` |
 | `toolkit coverage check-head` | `semaphore/ci.yml` PR merge-tree check |
+| `toolkit rust coverage test <job>` | `semaffore/.github/ci-scripts/coverage.sh` (one instrumented `cargo llvm-cov` job to one lcov file: the whole workspace, the test files gated by a cargo feature, or an external command under `cargo llvm-cov show-env`; `--config`, `--out`, `--json`) |
+| `toolkit check secrets-selftest` | `semaffore/.github/ci-scripts/secrets-selftest.sh` (plants the shapes of `--config`, requires a gitleaks finding for each and for every rule matching `requireRules`, and none in the `clean` files; `--json`) |
 | `toolkit shard packages` | `gopherstack/ci.yml` unit chunking, `gopherstack/scripts/lint-shard.sh` |
 | `toolkit shard tests` | `gopherstack/ci.yml` integration/terraform test chunking (emits `^$` and `count=0` for empty shards) |
 | `toolkit shard groups list\|check` | `semaphore/.github/ci-scripts/test-pkgs.sh` |
@@ -116,6 +118,24 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit github setup-go-env` | Temp/cache env setup (`--sudo`, `--vars`) |
 | `toolkit github drift` | Detect drift in generated files and fail or open/update a signed PR |
 | `toolkit golden manifest` | `semaffore/tools/golden/manifest.py` (every tracked fixture is named by one manifest entry, every entry names a file and an existing recorder; with `--compared`, the recorded files are the compared ones) |
+
+### Configs of the CI test commands
+
+`rust coverage test` reads:
+
+```yaml
+feature: emulator                  # test files behind `#![cfg(feature = "emulator")]`
+tests: [crates/*/tests/*.rs]
+env: [LLVM_PROFILE_FILE_NAME=app-%p-%m%c.profraw]
+testArgs: [--nocapture]            # for gated jobs
+jobs:
+  - name: test                     # every test of the workspace
+  - {name: emulator, gated: true, skip: "^differential$"}
+  - {name: differential, gated: true, only: "^differential$"}
+  - {name: provider-tests, run: [provider_tests/run.sh]}   # needs `sh`
+```
+
+`check secrets-selftest` reads `split` (removed from every line before it is written, so that the file matches no rule), `requireRules` (a regular expression over rule ids), and the lists `found` and `clean` of `{name, file, lines}`.
 
 ## Sharding Semantics
 

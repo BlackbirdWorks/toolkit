@@ -1,0 +1,13 @@
+split: "~~"
+requireRules: "^generic-"
+found:
+  - name: one
+    file: a.txt
+    lines: ["pla~~nted"]
+  - name: two
+    file: .github/b.txt
+    lines: ["plan~~ted"]
+clean:
+  - name: ok
+    file: c.txt
+    lines: ["harmless"]
