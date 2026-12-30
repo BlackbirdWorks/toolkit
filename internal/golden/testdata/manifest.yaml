@@ -1,0 +1,7 @@
+entries:
+  - path: crates/a/tests/golden/rows.jsonl
+    recorder: rows/main.go
+  - path: crates/*/tests/answers/*.txt
+    recorder: drift.sh
+  - path: crates/a/tests/fixtures/**
+    reason: written by hand

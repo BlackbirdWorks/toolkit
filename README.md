@@ -118,6 +118,37 @@ Top-level aliases (`toolkit pgo ...`) remain available alongside the grouped `to
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the full CLI command reference, legacy script mappings, sharding semantics, process-group/signal handling, Rust PGO directory invariants, split GoReleaser publishing, and checksum pinning details.
 
+### Golden Fixture Manifest
+
+`toolkit golden manifest` checks that every tracked fixture file is named by exactly one manifest entry, that every entry names a file and an existing recorder, and, with `--compared`, that the recorded files are the ones a drift run compared. It does not compare file contents. The repository keeps two files, both YAML (or JSON):
+
+```yaml
+# .github/golden.yaml
+manifest: testdata-manifest.yaml  # paths are relative to --root (default ".")
+recorders: tools/golden           # directory the recorder paths are relative to
+files:                            # tracked files the manifest must name; * stays in a folder, ** crosses folders
+  - crates/*/tests/**
+exclude:
+  - "**.rs"
+```
+
+```yaml
+# testdata-manifest.yaml: each entry has a recorder or a reason
+entries:
+  - path: crates/app/tests/golden/rows.jsonl
+    recorder: rows/main.go
+  - path: crates/app/tests/fixtures/**
+    reason: written by hand
+```
+
+```yaml
+- uses: BlackbirdWorks/toolkit@main
+  with:
+    args: golden manifest --config .github/golden.yaml
+```
+
+Each problem is one `::error::` line on stderr, followed by a count on stdout; `--json` writes the result as JSON instead. Exit status is 1 on any problem and 2 when the config or manifest cannot be used.
+
 ## Development
 
 ```bash

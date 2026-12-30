@@ -21,6 +21,7 @@ import (
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/ghcmd"
 	"github.com/blackbirdworks/toolkit/internal/golang"
+	"github.com/blackbirdworks/toolkit/internal/golden"
 	"github.com/blackbirdworks/toolkit/internal/lint"
 	"github.com/blackbirdworks/toolkit/internal/release"
 	"github.com/blackbirdworks/toolkit/internal/retry"
@@ -96,6 +97,7 @@ type rootCLI struct {
 	Docker     docker.Cmd     `cmd:"" help:"Parallel image pulls and multi-arch image/archive verification."`
 	Cache      cache.Cmd      `cmd:"" help:"Trim local GOCACHE and clean superseded GitHub Actions caches."`
 	GitHub     ghcmd.Cmd      `cmd:"" help:"GitHub automation helpers (PR comments, issue sync, Go runner env)." name:"github"`
+	Golden     golden.Cmd     `cmd:"" help:"Golden fixture checks."`
 }
 
 // Main parses args with Kong, dispatches the selected command, and returns a process exit code.

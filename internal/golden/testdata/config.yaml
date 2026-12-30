@@ -1,0 +1,6 @@
+manifest: tools/manifest.yaml
+recorders: tools
+files:
+  - crates/*/tests/**
+exclude:
+  - "**.rs"
