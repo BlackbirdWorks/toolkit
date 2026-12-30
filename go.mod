@@ -13,7 +13,7 @@ require (
 
 require github.com/ulikunitz/xz v0.5.18
 
-require github.com/BurntSushi/toml v1.5.0 // indirect
+require github.com/BurntSushi/toml v1.5.0
 
 require (
 	github.com/google/go-github/v83 v83.0.0
