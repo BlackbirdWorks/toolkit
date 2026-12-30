@@ -45,7 +45,11 @@ func TestPGOCommands(t *testing.T) {
 
 		dir := t.TempDir()
 		sysroot := filepath.Join(dir, "sysroot")
-		fakeRustc := writeExec(t, filepath.Join(dir, "bin/rustc"), "if [[ \"$1\" == --print ]]; then echo "+sysroot+"; else echo 'host: x86_64-unknown-linux-gnu'; fi\n")
+		fakeRustc := writeExec(
+			t,
+			filepath.Join(dir, "bin/rustc"),
+			"if [[ \"$1\" == --print ]]; then echo "+sysroot+"; else echo 'host: x86_64-unknown-linux-gnu'; fi\n",
+		)
 		fakeCargo := writeExec(t, filepath.Join(dir, "bin/cargo"), `
 mkdir -p "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release"
 echo gen > "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/app"
@@ -78,7 +82,11 @@ echo gen > "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/app"
 		err = (&rust.MergeCmd{RawDir: rawDir, Out: filepath.Join(dir, "p.profdata"), Rustc: fakeRustc}).Run(rt)
 		require.ErrorContains(t, err, "llvm-tools-preview")
 
-		writeExec(t, filepath.Join(sysroot, "lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata"), "echo merged > \"$3\"\n")
+		writeExec(
+			t,
+			filepath.Join(sysroot, "lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-profdata"),
+			"echo merged > \"$3\"\n",
+		)
 		profOut := filepath.Join(dir, "p.profdata")
 		err = (&rust.MergeCmd{RawDir: rawDir, Out: profOut, Rustc: fakeRustc}).Run(rt)
 		require.NoError(t, err)

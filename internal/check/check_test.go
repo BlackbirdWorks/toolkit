@@ -15,12 +15,11 @@ import (
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
-func writeFile(t *testing.T, root, rel, content string) string {
+func writeFile(t *testing.T, root, rel, content string) {
 	t.Helper()
 	p := filepath.Join(root, filepath.FromSlash(rel))
 	require.NoError(t, os.MkdirAll(filepath.Dir(p), 0o755))
 	require.NoError(t, os.WriteFile(p, []byte(content), 0o600))
-	return p
 }
 
 func makeRT(outPath string) (*runtime.Runtime, *bytes.Buffer, *bytes.Buffer) {
@@ -357,8 +356,10 @@ func TestDockerfilesCmd(t *testing.T) {
 		wantStderr        string
 	}{
 		{
-			name:              "valid Dockerfile passes",
-			files:             map[string]string{"Dockerfile.ok": "FROM scratch\nUSER 65532:65532\nENTRYPOINT [\"/app\"]\n"},
+			name: "valid Dockerfile passes",
+			files: map[string]string{
+				"Dockerfile.ok": "FROM scratch\nUSER 65532:65532\nENTRYPOINT [\"/app\"]\n",
+			},
 			patterns:          []string{"Dockerfile.ok"},
 			requireUser:       "65532:65532",
 			requireEntrypoint: true,

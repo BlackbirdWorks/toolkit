@@ -69,7 +69,11 @@ func TestPGO_ExtraPaths(t *testing.T) {
 
 		prof := filepath.Join(dir, "p.profdata")
 		require.NoError(t, os.WriteFile(prof, []byte("data"), 0o600))
-		failCargo := writeExec(t, filepath.Join(dir, "cargo-err"), "echo 'error[E0001]: broken' >&2\necho 'line2' >&2\nexit 1\n")
+		failCargo := writeExec(
+			t,
+			filepath.Join(dir, "cargo-err"),
+			"echo 'error[E0001]: broken' >&2\necho 'line2' >&2\nexit 1\n",
+		)
 		err = (&rust.BuildCmd{
 			Target:     "x86_64-unknown-linux-gnu",
 			Package:    "app",
@@ -151,9 +155,21 @@ func TestPGO_ExtraPaths(t *testing.T) {
 		rawDir := filepath.Join(dir, "raw")
 		require.NoError(t, os.MkdirAll(rawDir, 0o755))
 		require.NoError(t, os.WriteFile(filepath.Join(rawDir, "a.profraw"), []byte("r"), 0o600))
-		require.ErrorContains(t, (&rust.MergeCmd{RawDir: rawDir, Out: filepath.Join(dir, "p.profdata"), Rustc: failRustc}).Run(rt), "detect rustc sysroot")
-		require.ErrorContains(t, (&rust.MergeCmd{RawDir: rawDir, Out: filepath.Join(dir, "p.profdata"), Rustc: emptyRustc}).Run(rt), "empty sysroot")
-		require.ErrorContains(t, (&rust.MergeCmd{RawDir: rawDir, Out: filepath.Join(dir, "p.profdata"), Rustc: goodRustc}).Run(rt), "llvm-tools-preview")
+		require.ErrorContains(
+			t,
+			(&rust.MergeCmd{RawDir: rawDir, Out: filepath.Join(dir, "p.profdata"), Rustc: failRustc}).Run(rt),
+			"detect rustc sysroot",
+		)
+		require.ErrorContains(
+			t,
+			(&rust.MergeCmd{RawDir: rawDir, Out: filepath.Join(dir, "p.profdata"), Rustc: emptyRustc}).Run(rt),
+			"empty sysroot",
+		)
+		require.ErrorContains(
+			t,
+			(&rust.MergeCmd{RawDir: rawDir, Out: filepath.Join(dir, "p.profdata"), Rustc: goodRustc}).Run(rt),
+			"llvm-tools-preview",
+		)
 
 		prof := filepath.Join(dir, "p.profdata")
 		require.NoError(t, os.WriteFile(prof, []byte("d"), 0o600))
