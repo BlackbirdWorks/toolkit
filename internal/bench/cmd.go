@@ -51,7 +51,8 @@ type Options struct {
 	ProcRoot       string        `default:"/proc" help:"Linux procfs root directory." name:"proc-root"`
 	ClkTck         float64       `default:"100" help:"Clock ticks per second for procfs CPU accounting." name:"clk-tck"`
 	ReadyTimeout   time.Duration `default:"120s" help:"Timeout waiting for /readyz." name:"ready-timeout"`
-	PollInterval   time.Duration `default:"50ms" help:"Poll interval waiting for health or readiness." name:"poll-interval"`
+	PollInterval   time.Duration `default:"50ms" help:"Poll interval waiting for readiness." name:"poll-interval"`
+	HealthInterval time.Duration `default:"300ms" help:"Poll interval waiting for S3 emulator health." name:"health-interval"`
 	SampleInterval time.Duration `default:"1500ms" help:"Interval between docker stats samples." name:"sample-interval"`
 	IdleWait       time.Duration `default:"3s" help:"Wait before sampling idle memory and CPU." name:"idle-wait"`
 	S3Timeout      time.Duration `default:"90s" help:"Timeout waiting for S3 change propagation." name:"s3-timeout"`
@@ -61,10 +62,6 @@ type Options struct {
 	WarmSeconds    int           `default:"5" help:"Warm-up duration in seconds per compare case." name:"warm-seconds"`
 	RunSeconds     int           `default:"20" help:"Measured duration in seconds per compare case." name:"run-seconds"`
 	Conc           int           `default:"32" help:"Load generator concurrency." name:"conc"`
-}
-
-func (o *Options) withDefaults() Options {
-	return *o
 }
 
 func (o Options) parseClusterPorts() ([]int, error) {
@@ -104,7 +101,7 @@ type CompareGenCmd struct {
 
 // Run executes compare gen.
 func (c *CompareGenCmd) Run(rt *runtime.Runtime) error {
-	return runCompareGen(rt, c.RunDir, c.withDefaults())
+	return runCompareGen(rt, c.RunDir, c.Options)
 }
 
 // CompareUpCmd starts emulator containers and seeds data.
@@ -115,7 +112,7 @@ type CompareUpCmd struct {
 
 // Run executes compare up.
 func (c *CompareUpCmd) Run(rt *runtime.Runtime) error {
-	return runCompareUp(rt, c.RunDir, c.withDefaults())
+	return runCompareUp(rt, c.RunDir, c.Options)
 }
 
 // CompareRelayCmd runs a single relay container, checks equality, and benchmarks it.
@@ -134,7 +131,7 @@ func (c *CompareRelayCmd) Run(rt *runtime.Runtime) error {
 			Err:  fmt.Errorf("invalid relay kind %q: want go or rust", c.Kind),
 		}
 	}
-	return runCompareRelay(rt, c.RunDir, c.Kind, c.Binary, c.withDefaults())
+	return runCompareRelay(rt, c.RunDir, c.Kind, c.Binary, c.Options)
 }
 
 // CompareDownCmd removes containers recorded in state.json.
@@ -145,7 +142,7 @@ type CompareDownCmd struct {
 
 // Run executes compare down.
 func (c *CompareDownCmd) Run(rt *runtime.Runtime) error {
-	return runCompareDown(rt, c.RunDir, c.withDefaults())
+	return runCompareDown(rt, c.RunDir, c.Options)
 }
 
 // CompareReportCmd writes RUN/result.md and prints it to stdout.
@@ -156,7 +153,7 @@ type CompareReportCmd struct {
 
 // Run executes compare report.
 func (c *CompareReportCmd) Run(rt *runtime.Runtime) error {
-	return runCompareReport(rt, c.RunDir, c.withDefaults())
+	return runCompareReport(rt, c.RunDir, c.Options)
 }
 
 // ProvingCmd groups the proving subcommands matching bench/compare/proving.py.
@@ -178,10 +175,9 @@ type ProvingRequestCmd struct {
 
 // Run executes proving request.
 func (c *ProvingRequestCmd) Run(rt *runtime.Runtime) error {
-	opts := c.withDefaults()
-	return runProving(rt, "request", c.RunDir, c.Before, c.After, opts,
+	return runProving(rt, "request", c.RunDir, c.Before, c.After, c.Options,
 		func(runDir, before, after string, out io.Writer) error {
-			return runProvingRequest(rt, runDir, before, after, c.Cases, out, opts)
+			return runProvingRequest(rt, runDir, before, after, c.Cases, out, c.Options)
 		})
 }
 
@@ -195,10 +191,9 @@ type ProvingPublicCmd struct {
 
 // Run executes proving public.
 func (c *ProvingPublicCmd) Run(rt *runtime.Runtime) error {
-	opts := c.withDefaults()
-	return runProving(rt, "public", c.RunDir, c.Before, c.After, opts,
+	return runProving(rt, "public", c.RunDir, c.Before, c.After, c.Options,
 		func(runDir, before, after string, out io.Writer) error {
-			return runProvingPublic(rt, runDir, before, after, out, opts)
+			return runProvingPublic(rt, runDir, before, after, out, c.Options)
 		})
 }
 
@@ -212,13 +207,12 @@ type ProvingClusterCmd struct {
 
 // Run executes proving cluster.
 func (c *ProvingClusterCmd) Run(rt *runtime.Runtime) error {
-	opts := c.withDefaults()
-	if _, err := opts.parseClusterPorts(); err != nil {
+	if _, err := c.parseClusterPorts(); err != nil {
 		return &runtime.ExitError{Code: runtime.ExitUsage, Err: err}
 	}
-	return runProving(rt, "cluster", c.RunDir, c.Before, c.After, opts,
+	return runProving(rt, "cluster", c.RunDir, c.Before, c.After, c.Options,
 		func(runDir, before, after string, out io.Writer) error {
-			return runProvingCluster(rt, runDir, before, after, out, opts)
+			return runProvingCluster(rt, runDir, before, after, out, c.Options)
 		})
 }
 
@@ -229,10 +223,11 @@ type ProvingProxyCmd struct {
 
 // Run executes the delayed TCP proxy until the context is cancelled.
 func (c *ProvingProxyCmd) Run(rt *runtime.Runtime) error {
-	return runDelayedProxy(rt.Ctx, c.withDefaults())
+	return runDelayedProxy(rt.Ctx, c.Options)
 }
 
 // TrainCmd runs the fixed PGO training workload matching bench/compare/train.py.
+// Requires Unix SIGTERM for graceful relay shutdown and profile flushing.
 type TrainCmd struct {
 	Options
 	RunDir     string `arg:"" help:"Scratch run directory." name:"run"`
@@ -242,7 +237,7 @@ type TrainCmd struct {
 
 // Run executes the PGO training workload.
 func (c *TrainCmd) Run(rt *runtime.Runtime) error {
-	return runTrain(rt, c.RunDir, c.Binary, c.LoadgenBin, c.withDefaults())
+	return runTrain(rt, c.RunDir, c.Binary, c.LoadgenBin, c.Options)
 }
 
 func envList(extra ...string) []string {
@@ -268,7 +263,7 @@ func envList(extra ...string) []string {
 
 func writeFileBytes(path string, content []byte, mode os.FileMode) error {
 	clean := filepath.Clean(path)
-	dir := dirOf(clean)
+	dir := filepath.Dir(clean)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create directory for %s: %w", clean, err)
 	}
@@ -300,23 +295,4 @@ func writeFiles(files [][2]string) error {
 		}
 	}
 	return nil
-}
-
-func dirOf(path string) string {
-	idx := strings.LastIndexAny(path, `/\`)
-	if idx < 0 {
-		return "."
-	}
-	if idx == 0 {
-		return path[:1]
-	}
-	return path[:idx]
-}
-
-func copyFile(src, dst string, mode os.FileMode) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return fmt.Errorf("open %s: %w", src, err)
-	}
-	return writeFileBytes(dst, data, mode)
 }

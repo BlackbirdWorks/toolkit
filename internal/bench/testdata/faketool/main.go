@@ -16,15 +16,84 @@ import (
 	"time"
 )
 
+type fakeConfig struct {
+	DockerLog            string   `json:"docker_log"`
+	DockerFailRun        bool     `json:"docker_fail_run"`
+	DockerFailRelay      bool     `json:"docker_fail_relay"`
+	DockerFailPort       string   `json:"docker_fail_port"`
+	DockerFailExec       bool     `json:"docker_fail_exec"`
+	DockerFailCluster    bool     `json:"docker_fail_cluster"`
+	DockerFailSCARD      bool     `json:"docker_fail_scard"`
+	DockerFailRM         bool     `json:"docker_fail_rm"`
+	DockerFailInspect    bool     `json:"docker_fail_inspect"`
+	DockerFailPingCount  int      `json:"docker_fail_ping_count"`
+	PingSeqFile          string   `json:"ping_seq_file"`
+	DockerFailCmdStats   int      `json:"docker_fail_cmd_stats_call"`
+	CmdStatsSeqFile      string   `json:"cmd_stats_seq_file"`
+	ClusterNotReady      bool     `json:"cluster_not_ready"`
+	ClusterFailInfo      bool     `json:"cluster_fail_info"`
+	S3Port               string   `json:"s3_port"`
+	StatsUnit            string   `json:"stats_unit"`
+	StatsSeqFile         string   `json:"stats_seq_file"`
+	StatsModes           []string `json:"stats_modes"`
+	StatsRaw             string   `json:"stats_raw"`
+	StatsZeroCPU         bool     `json:"stats_zero_cpu"`
+	IncCmdStats          bool     `json:"inc_cmd_stats"`
+	LongLogs             bool     `json:"long_logs"`
+	AWSFail              bool     `json:"aws_fail"`
+	AWSFailSync          bool     `json:"aws_fail_sync"`
+	AWSFailCpChanged     bool     `json:"aws_fail_cp_changed"`
+	AWSFailCpRestore     bool     `json:"aws_fail_cp_restore"`
+	S3ChangedFile        string   `json:"s3_changed_file"`
+	AWSLog               string   `json:"aws_log"`
+	LoadgenFail          bool     `json:"loadgen_fail"`
+	LoadgenFailWarmup    bool     `json:"loadgen_fail_warmup"`
+	LoadgenBadJSON       bool     `json:"loadgen_bad_json"`
+	LoadgenBadStatus     string   `json:"loadgen_bad_status"`
+	TrainCheckWrong      bool     `json:"train_check_wrong"`
+}
+
+func loadConfig() fakeConfig {
+	var cfg fakeConfig
+	path := filepath.Join(filepath.Dir(os.Args[0]), "faketool.json")
+	if data, err := os.ReadFile(path); err == nil {
+		_ = json.Unmarshal(data, &cfg)
+	}
+	return cfg
+}
+
+func appendLine(path, line string) {
+	if path == "" {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_, _ = fmt.Fprintln(f, line)
+}
+
+func nextSeq(path string) int {
+	if path == "" {
+		return 0
+	}
+	data, _ := os.ReadFile(path)
+	idx, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	_ = os.WriteFile(path, []byte(strconv.Itoa(idx+1)), 0o600)
+	return idx
+}
+
 func main() {
 	base := filepath.Base(os.Args[0])
+	cfg := loadConfig()
 	switch base {
 	case "fake-docker":
-		os.Exit(runFakeDocker(os.Args[1:]))
+		os.Exit(runFakeDocker(cfg, os.Args[1:]))
 	case "fake-aws":
-		os.Exit(runFakeAWS(os.Args[1:]))
+		os.Exit(runFakeAWS(cfg, os.Args[1:]))
 	case "fake-loadgen":
-		os.Exit(runFakeLoadgen(os.Args[1:]))
+		os.Exit(runFakeLoadgen(cfg, os.Args[1:]))
 	case "fake-relay":
 		os.Exit(runFakeRelay())
 	default:
@@ -33,33 +102,39 @@ func main() {
 	}
 }
 
-func runFakeDocker(args []string) int {
+func runFakeDocker(cfg fakeConfig, args []string) int {
 	if len(args) == 0 {
 		return 1
 	}
+	appendLine(cfg.DockerLog, strings.Join(args, " "))
 	switch args[0] {
 	case "run":
-		if os.Getenv("FAKE_DOCKER_FAIL_RUN") == "1" {
+		if cfg.DockerFailRun {
 			_, _ = fmt.Fprintln(os.Stderr, "docker run failed")
 			return 1
 		}
-		if os.Getenv("FAKE_DOCKER_FAIL_RELAY") == "1" &&
-			strings.Contains(strings.Join(args, " "), "debian:stable-slim") {
+		if cfg.DockerFailRelay && strings.Contains(strings.Join(args, " "), "debian:stable-slim") {
 			_, _ = fmt.Fprintln(os.Stderr, "docker relay failed")
 			return 1
 		}
 		_, _ = fmt.Println("cid-test-123")
 		return 0
+	case "rm":
+		if cfg.DockerFailRM {
+			_, _ = fmt.Fprintln(os.Stderr, "rm failed")
+			return 1
+		}
+		return 0
 	case "port":
-		if os.Getenv("FAKE_DOCKER_FAIL_PORT") == "1" {
+		if cfg.DockerFailPort == "1" {
 			_, _ = fmt.Fprintln(os.Stderr, "port failed")
 			return 1
 		}
-		if os.Getenv("FAKE_DOCKER_FAIL_PORT") == "bad" {
+		if cfg.DockerFailPort == "bad" {
 			_, _ = fmt.Println("not-a-host-port")
 			return 0
 		}
-		port := os.Getenv("FAKE_S3_PORT")
+		port := cfg.S3Port
 		if port == "" {
 			port = "8000"
 		}
@@ -67,46 +142,67 @@ func runFakeDocker(args []string) int {
 		return 0
 	case "exec":
 		joined := strings.Join(args, " ")
-		if os.Getenv("FAKE_DOCKER_FAIL_EXEC") == "1" {
+		if cfg.DockerFailExec {
 			_, _ = fmt.Fprintln(os.Stderr, "exec failed")
 			return 1
 		}
-		if os.Getenv("FAKE_DOCKER_FAIL_CLUSTER_EXEC") == "1" && strings.Contains(joined, "--cluster") {
+		if cfg.DockerFailCluster && strings.Contains(joined, "--cluster") {
 			_, _ = fmt.Fprintln(os.Stderr, "cluster exec failed")
 			return 1
 		}
 		switch {
+		case strings.Contains(joined, " PING"):
+			if cfg.DockerFailPingCount > 0 && nextSeq(cfg.PingSeqFile) < cfg.DockerFailPingCount {
+				_, _ = fmt.Fprintln(os.Stderr, "connection refused")
+				return 1
+			}
+			_, _ = fmt.Println("PONG")
 		case strings.Contains(joined, "SCARD"):
-			if os.Getenv("FAKE_DOCKER_FAIL_SCARD") == "1" {
+			if cfg.DockerFailSCARD {
 				_, _ = fmt.Fprintln(os.Stderr, "scard failed")
 				return 1
 			}
 			_, _ = fmt.Println("1000")
 		case strings.Contains(joined, "CLUSTER INFO"):
-			if os.Getenv("FAKE_CLUSTER_NOT_READY") == "1" {
+			if cfg.ClusterNotReady {
 				_, _ = fmt.Println("cluster_state:fail")
 			} else {
 				_, _ = fmt.Println("cluster_state:ok")
 			}
 		case strings.Contains(joined, "INFO stats"):
+			if cfg.ClusterFailInfo {
+				_, _ = fmt.Fprintln(os.Stderr, "info stats failed")
+				return 1
+			}
 			_, _ = fmt.Print("total_reads_processed:10\ntotal_net_input_bytes:200\n")
 		case strings.Contains(joined, "INFO commandstats"):
-			_, _ = fmt.Print("cmdstat_smismember:calls=5,usec=10\ncmdstat_info:calls=2,usec=1\n")
+			if cfg.DockerFailCmdStats > 0 && nextSeq(cfg.CmdStatsSeqFile)+1 == cfg.DockerFailCmdStats {
+				_, _ = fmt.Fprintln(os.Stderr, "commandstats failed")
+				return 1
+			}
+			if cfg.IncCmdStats {
+				n := nextSeq(cfg.CmdStatsSeqFile)
+				_, _ = fmt.Printf("cmdstat_smismember:calls=%d,usec=10\ncmdstat_sismember:calls=%d,usec=5\n", 10+n, 20+n*2)
+			} else {
+				_, _ = fmt.Print("cmdstat_smismember:calls=5,usec=10\ncmdstat_info:calls=2,usec=1\n")
+			}
 		default:
 			_, _ = io.Copy(io.Discard, os.Stdin)
 		}
 		return 0
 	case "stats":
-		unit := os.Getenv("FAKE_STATS_UNIT")
-		if seqFile := os.Getenv("FAKE_STATS_SEQ_FILE"); seqFile != "" {
-			modes := []string{"B", "KiB", "MiB", "GiB", "badjson", "badmem", "badunit", "fail"}
-			if custom := os.Getenv("FAKE_STATS_MODES"); custom != "" {
-				modes = strings.Split(custom, ",")
+		if cfg.StatsRaw != "" {
+			_, _ = fmt.Println(cfg.StatsRaw)
+			return 0
+		}
+		unit := cfg.StatsUnit
+		if cfg.StatsSeqFile != "" {
+			modes := cfg.StatsModes
+			if len(modes) == 0 {
+				modes = []string{"B", "KiB", "MiB", "GiB", "badjson", "badmem", "badunit", "fail"}
 			}
-			data, _ := os.ReadFile(seqFile)
-			idx, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+			idx := nextSeq(cfg.StatsSeqFile)
 			unit = modes[idx%len(modes)]
-			_ = os.WriteFile(seqFile, []byte(strconv.Itoa(idx+1)), 0o600)
 		}
 		if unit == "" {
 			unit = "MiB"
@@ -122,11 +218,15 @@ func runFakeDocker(args []string) int {
 		case "badunit":
 			_, _ = fmt.Println(`{"MemUsage":"10TiB / 250MiB","CPUPerc":"1%"}`)
 		default:
-			_, _ = fmt.Printf(`{"MemUsage":"24.5%s / 250MiB","CPUPerc":"1.25%%"}`+"\n", unit)
+			cpu := "1.25"
+			if cfg.StatsZeroCPU {
+				cpu = "0"
+			}
+			_, _ = fmt.Printf(`{"MemUsage":"24.5%s / 250MiB","CPUPerc":"%s%%"}`+"\n", unit, cpu)
 		}
 		return 0
 	case "logs":
-		if os.Getenv("FAKE_LONG_LOGS") == "1" {
+		if cfg.LongLogs {
 			_, _ = fmt.Println(strings.Repeat("x", 4200))
 			_, _ = fmt.Fprintln(os.Stderr, strings.Repeat("y", 4200))
 			return 0
@@ -135,6 +235,10 @@ func runFakeDocker(args []string) int {
 		_, _ = fmt.Fprintln(os.Stderr, "relay stderr line")
 		return 0
 	case "inspect":
+		if cfg.DockerFailInspect {
+			_, _ = fmt.Fprintln(os.Stderr, "inspect failed")
+			return 1
+		}
 		_, _ = fmt.Println("false")
 		return 0
 	default:
@@ -142,33 +246,46 @@ func runFakeDocker(args []string) int {
 	}
 }
 
-func runFakeAWS(args []string) int {
+func runFakeAWS(cfg fakeConfig, args []string) int {
 	joined := strings.Join(args, " ")
-	if os.Getenv("FAKE_AWS_FAIL") == "1" {
+	appendLine(cfg.AWSLog, joined)
+	if cfg.AWSFail {
 		_, _ = fmt.Fprintln(os.Stderr, "aws failed")
 		return 1
 	}
-	if os.Getenv("FAKE_AWS_FAIL_SYNC") == "1" && strings.Contains(joined, " sync ") {
+	if cfg.AWSFailSync && strings.Contains(joined, " sync ") {
 		_, _ = fmt.Fprintln(os.Stderr, "aws sync failed")
 		return 1
 	}
-	if flagFile := os.Getenv("FAKE_S3_CHANGED_FILE"); flagFile != "" {
-		if strings.Contains(joined, " s3 cp ") && strings.Contains(joined, "flags/f005.yaml") {
-			_ = os.WriteFile(flagFile, []byte("changed"), 0o600)
+	if strings.Contains(joined, " s3 cp ") {
+		if cfg.AWSFailCpChanged && strings.Contains(joined, "changed.yaml") {
+			_, _ = fmt.Fprintln(os.Stderr, "aws cp changed failed")
+			return 1
+		}
+		if cfg.AWSFailCpRestore && strings.Contains(joined, "data/flags/f005.yaml") {
+			_, _ = fmt.Fprintln(os.Stderr, "aws cp restore failed")
+			return 1
+		}
+		if cfg.S3ChangedFile != "" && strings.Contains(joined, "flags/f005.yaml") {
+			_ = os.WriteFile(cfg.S3ChangedFile, []byte("changed"), 0o600)
 		}
 	}
 	return 0
 }
 
-func runFakeLoadgen(args []string) int {
+func runFakeLoadgen(cfg fakeConfig, args []string) int {
 	if len(args) < 5 {
 		return 2
 	}
-	if os.Getenv("FAKE_LOADGEN_FAIL") == "1" {
+	if cfg.LoadgenFail {
 		_, _ = fmt.Fprintln(os.Stderr, "loadgen failed")
 		return 1
 	}
-	if os.Getenv("FAKE_LOADGEN_BAD_JSON") == "1" {
+	if cfg.LoadgenFailWarmup && len(args) == 5 && args[4] != "0" {
+		_, _ = fmt.Fprintln(os.Stderr, "warmup loadgen failed")
+		return 1
+	}
+	if cfg.LoadgenBadJSON {
 		_, _ = fmt.Println("{bad")
 		return 0
 	}
@@ -180,13 +297,13 @@ func runFakeLoadgen(args []string) int {
 		}
 	}
 	status := "200"
-	if badStatus := os.Getenv("FAKE_LOADGEN_BAD_STATUS"); badStatus != "" {
-		status = badStatus
+	if cfg.LoadgenBadStatus != "" {
+		status = cfg.LoadgenBadStatus
 	} else {
 		switch {
 		case strings.HasSuffix(targetURL, "/nope"):
 			status = "404"
-		case strings.HasSuffix(targetURL, "/flag-00") && os.Getenv("FAKE_TRAIN_CHECK_WRONG") == "1":
+		case strings.HasSuffix(targetURL, "/flag-00") && cfg.TrainCheckWrong:
 			planData, err := os.ReadFile(args[1])
 			if err == nil && strings.Contains(string(planData), `"no-such-key"`) {
 				status = "401"

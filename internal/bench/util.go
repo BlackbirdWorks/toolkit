@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,8 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"go.yaml.in/yaml/v3"
 
 	"github.com/blackbirdworks/toolkit/internal/proc"
 )
@@ -246,6 +244,20 @@ func readKeys(runDir string) ([]string, error) {
 	return strings.Fields(string(data)), nil
 }
 
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		timer.Stop()
+		return ctx.Err()
+	}
+}
+
 func waitReady(ctx context.Context, apiAddr string, opts Options, t0 time.Time, alive func() bool) (float64, bool) {
 	deadline := t0.Add(opts.ReadyTimeout)
 	for time.Now().Before(deadline) {
@@ -256,15 +268,7 @@ func waitReady(ctx context.Context, apiAddr string, opts Options, t0 time.Time, 
 		if err == nil && status == http.StatusOK {
 			return time.Since(t0).Seconds(), true
 		}
-		if opts.PollInterval > 0 {
-			timer := time.NewTimer(opts.PollInterval)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
-				return 0, false
-			}
-		} else if ctx.Err() != nil {
+		if sleepCtx(ctx, opts.PollInterval) != nil {
 			return 0, false
 		}
 	}
@@ -277,47 +281,131 @@ type orderedObj struct {
 	vals map[string]any
 }
 
-func nodeToOrdered(n *yaml.Node) any {
-	switch n.Kind {
-	case yaml.DocumentNode:
-		if len(n.Content) == 0 {
-			return nil
+// pyFloat marshals integral floating-point values with a trailing ".0", matching Python json.dumps.
+type pyFloat float64
+
+func formatPyFloat(f float64) string {
+	s := strconv.FormatFloat(f, 'f', -1, 64)
+	if s == "-0" {
+		s = "0"
+	}
+	if !strings.ContainsAny(s, ".eE") {
+		s += ".0"
+	}
+	return s
+}
+
+func (f pyFloat) MarshalJSON() ([]byte, error) {
+	return []byte(formatPyFloat(float64(f))), nil
+}
+
+type orderedEntry struct {
+	key string
+	val any
+}
+
+// orderedMap marshals JSON object entries in insertion order.
+type orderedMap struct {
+	entries []orderedEntry
+}
+
+func (m orderedMap) MarshalJSON() ([]byte, error) {
+	var b strings.Builder
+	b.WriteByte('{')
+	for i, e := range m.entries {
+		if i > 0 {
+			b.WriteByte(',')
 		}
-		return nodeToOrdered(n.Content[0])
-	case yaml.MappingNode:
-		obj := &orderedObj{vals: make(map[string]any, len(n.Content)/2)}
-		for i := 0; i+1 < len(n.Content); i += 2 {
-			k := n.Content[i].Value
-			obj.keys = append(obj.keys, k)
-			obj.vals[k] = nodeToOrdered(n.Content[i+1])
+		kb, err := json.Marshal(e.key)
+		if err != nil {
+			return nil, err
 		}
-		return obj
-	case yaml.SequenceNode:
-		arr := make([]any, len(n.Content))
-		for i, c := range n.Content {
-			arr[i] = nodeToOrdered(c)
+		vb, err := json.Marshal(e.val)
+		if err != nil {
+			return nil, err
 		}
-		return arr
+		b.Write(kb)
+		b.WriteByte(':')
+		b.Write(vb)
+	}
+	b.WriteByte('}')
+	return []byte(b.String()), nil
+}
+
+func readOrderedValue(dec *json.Decoder, tok json.Token) (any, error) {
+	delim, isDelim := tok.(json.Delim)
+	if !isDelim {
+		return tok, nil
+	}
+	switch delim {
+	case '{':
+		obj := &orderedObj{vals: make(map[string]any)}
+		for dec.More() {
+			kTok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := kTok.(string)
+			if !ok {
+				return nil, fmt.Errorf("expected string key, got %T", kTok)
+			}
+			vTok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			val, err := readOrderedValue(dec, vTok)
+			if err != nil {
+				return nil, err
+			}
+			if _, exists := obj.vals[key]; !exists {
+				obj.keys = append(obj.keys, key)
+			}
+			obj.vals[key] = val
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		return obj, nil
+	case '[':
+		arr := make([]any, 0)
+		for dec.More() {
+			itemTok, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			val, err := readOrderedValue(dec, itemTok)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, val)
+		}
+		if _, err := dec.Token(); err != nil {
+			return nil, err
+		}
+		return arr, nil
 	default:
-		switch n.Tag {
-		case "!!null":
-			return nil
-		case "!!bool":
-			return n.Value == "true"
-		case "!!int", "!!float":
-			return json.Number(n.Value)
-		default:
-			return n.Value
-		}
+		return nil, fmt.Errorf("unexpected JSON delimiter %q", delim)
 	}
 }
 
 func parseOrderedJSON(data []byte) (any, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
 		return nil, err
 	}
-	return nodeToOrdered(&doc), nil
+	val, err := readOrderedValue(dec, tok)
+	if err != nil {
+		return nil, err
+	}
+	if extra, err := dec.Token(); err != io.EOF {
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("unexpected trailing JSON token %v", extra)
+	}
+	return val, nil
 }
 
 func parseOrderedObj(data []byte) (*orderedObj, error) {
@@ -372,15 +460,7 @@ func pyNumberStr(n json.Number) string {
 	if err != nil {
 		return s
 	}
-	return pyFloatStr(f)
-}
-
-func pyFloatStr(f float64) string {
-	s := strconv.FormatFloat(f, 'f', -1, 64)
-	if !strings.Contains(s, ".") {
-		s += ".0"
-	}
-	return s
+	return formatPyFloat(f)
 }
 
 func pyQuoteString(s string) string {
@@ -435,7 +515,7 @@ func pyRepr(v any) string {
 	case json.Number:
 		return pyNumberStr(x)
 	case float64:
-		return pyFloatStr(x)
+		return formatPyFloat(x)
 	case int:
 		return strconv.Itoa(x)
 	case *orderedObj:
@@ -480,6 +560,20 @@ func pyStr(v any) string {
 	return pyRepr(v)
 }
 
+// pyRound2 formats f rounded to two decimal places like Python's round(f, 2),
+// avoiding intermediate multiplication by 100 that shifts binary float boundaries.
+func pyRound2(f float64) string {
+	s := strconv.FormatFloat(f, 'f', 2, 64)
+	if s == "-0.00" {
+		s = "0.00"
+	}
+	s = strings.TrimRight(s, "0")
+	if strings.HasSuffix(s, ".") {
+		s += "0"
+	}
+	return s
+}
+
 // pyAndRound2 matches Python's `val and round(val, 2)` expression.
 func pyAndRound2(v any) string {
 	n, ok := v.(json.Number)
@@ -500,18 +594,28 @@ func pyAndRound2(v any) string {
 	if f == 0 {
 		return "0.0"
 	}
-	return pyFloatStr(math.RoundToEven(f*100) / 100)
+	return pyRound2(f)
 }
 
 func pyJSONEqual(a, b string) bool {
-	var va, vb any
-	if errA := json.Unmarshal([]byte(a), &va); errA != nil {
+	va, errA := parseOrderedJSON([]byte(a))
+	if errA != nil {
 		return a == b
 	}
-	if errB := json.Unmarshal([]byte(b), &vb); errB != nil {
+	vb, errB := parseOrderedJSON([]byte(b))
+	if errB != nil {
 		return a == b
 	}
 	return jsonValuesEqual(va, vb)
+}
+
+func jsonNumbersEqual(a, b json.Number) bool {
+	ra, okA := new(big.Rat).SetString(a.String())
+	rb, okB := new(big.Rat).SetString(b.String())
+	if !okA || !okB {
+		return a.String() == b.String()
+	}
+	return ra.Cmp(rb) == 0
 }
 
 func jsonValuesEqual(a, b any) bool {
@@ -521,9 +625,9 @@ func jsonValuesEqual(a, b any) bool {
 	case bool:
 		y, ok := b.(bool)
 		return ok && x == y
-	case float64:
-		y, ok := b.(float64)
-		return ok && x == y
+	case json.Number:
+		y, ok := b.(json.Number)
+		return ok && jsonNumbersEqual(x, y)
 	case string:
 		y, ok := b.(string)
 		return ok && x == y
@@ -538,13 +642,13 @@ func jsonValuesEqual(a, b any) bool {
 			}
 		}
 		return true
-	case map[string]any:
-		y, ok := b.(map[string]any)
-		if !ok || len(x) != len(y) {
-			return false
+	case *orderedObj:
+		y, ok := b.(*orderedObj)
+		if !ok || x == nil || y == nil || len(x.vals) != len(y.vals) {
+			return ok && x == y
 		}
-		for k, v := range x {
-			yv, exists := y[k]
+		for k, v := range x.vals {
+			yv, exists := y.vals[k]
 			if !exists || !jsonValuesEqual(v, yv) {
 				return false
 			}
@@ -553,39 +657,6 @@ func jsonValuesEqual(a, b any) bool {
 	default:
 		return false
 	}
-}
-
-type errGuard struct {
-	err error
-}
-
-func (g *errGuard) run(fn func() error) {
-	if g.err != nil {
-		return
-	}
-	g.err = fn()
-}
-
-func guardVal[T any](g *errGuard, fn func() (T, error)) T {
-	var zero T
-	if g.err != nil {
-		return zero
-	}
-	v, err := fn()
-	if err != nil {
-		g.err = err
-		return zero
-	}
-	return v
-}
-
-func runSeq(steps ...func() error) error {
-	for _, fn := range steps {
-		if err := fn(); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func tailBytes(s string, maxBytes int) string {

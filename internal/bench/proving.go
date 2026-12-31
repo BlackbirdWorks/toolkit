@@ -11,7 +11,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -20,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -39,7 +39,7 @@ type nativeRelay struct {
 	binary  string
 	config  string
 	opts    Options
-	cmd     *exec.Cmd
+	cmd     *proc.Cmd
 	log     *os.File
 	done    chan struct{}
 	waitErr error
@@ -50,7 +50,7 @@ func startNativeRelay(ctx context.Context, runDir, binary, config string, opts O
 	if err != nil {
 		return nil, fmt.Errorf("create relay.log: %w", err)
 	}
-	cmd := exec.CommandContext(ctx, binary)
+	cmd := proc.Command(ctx, binary)
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"SEMAPHORE_CONFIG=" + filepath.Join(runDir, config),
@@ -105,13 +105,21 @@ func (r *nativeRelay) close() error {
 }
 
 func configureProving(runDir string, valkeyAddrs []string) error {
-	var g errGuard
-	st := guardVal(&g, func() (runState, error) { return loadState(runDir) })
-	tmpl := guardVal(&g, func() ([]byte, error) { return os.ReadFile(filepath.Join(runDir, "bootstrap.tmpl.yaml")) })
-	absCred := guardVal(&g, func() (string, error) { return filepath.Abs(filepath.Join(runDir, "cred")) })
-	addrsJSON := guardVal(&g, func() ([]byte, error) { return json.Marshal(valkeyAddrs) })
-	if g.err != nil {
-		return g.err
+	st, err := loadState(runDir)
+	if err != nil {
+		return err
+	}
+	tmpl, err := os.ReadFile(filepath.Join(runDir, "bootstrap.tmpl.yaml"))
+	if err != nil {
+		return err
+	}
+	absCred, err := filepath.Abs(filepath.Join(runDir, "cred"))
+	if err != nil {
+		return err
+	}
+	addrsJSON, err := json.Marshal(valkeyAddrs)
+	if err != nil {
+		return err
 	}
 	text := strings.ReplaceAll(string(tmpl), "ENDPOINT", st.Endpoint)
 	text = strings.ReplaceAll(text, "/cfg/cred", absCred)
@@ -156,28 +164,39 @@ func measureCPUAndRSS(
 	pid int,
 	run func() (map[string]any, error),
 ) (map[string]any, error) {
-	var g errGuard
-	before := guardVal(&g, func() (float64, error) { return readCPUSeconds(opts.ProcRoot, pid, opts.ClkTck) })
-	res := guardVal(&g, run)
-	after := guardVal(&g, func() (float64, error) { return readCPUSeconds(opts.ProcRoot, pid, opts.ClkTck) })
-	var vmRSS, vmHWM float64
-	g.run(func() error {
-		var rErr error
-		vmRSS, vmHWM, rErr = readRSSMiB(opts.ProcRoot, pid)
-		return rErr
-	})
-	if g.err != nil {
-		return nil, g.err
+	before, err := readCPUSeconds(opts.ProcRoot, pid, opts.ClkTck)
+	if err != nil {
+		return nil, err
+	}
+	res, err := run()
+	if err != nil {
+		return nil, err
+	}
+	after, err := readCPUSeconds(opts.ProcRoot, pid, opts.ClkTck)
+	if err != nil {
+		return nil, err
+	}
+	vmRSS, vmHWM, err := readRSSMiB(opts.ProcRoot, pid)
+	if err != nil {
+		return nil, err
 	}
 	used := after - before
 	reqs, _ := asFloat(res["requests"])
-	res["cpu_s"] = math.RoundToEven(used*100) / 100
+	res["cpu_s"] = round2Float(used)
 	if reqs > 0 {
-		res["cpu_us_per_request"] = math.RoundToEven((used/reqs*1e6)*100) / 100
+		res["cpu_us_per_request"] = round2Float(used / reqs * 1e6)
 	}
 	res["VmRSS"] = vmRSS
 	res["VmHWM"] = vmHWM
 	return res, nil
+}
+
+func round2Float(f float64) float64 {
+	v, err := strconv.ParseFloat(strconv.FormatFloat(f, 'f', 2, 64), 64)
+	if err != nil {
+		return f
+	}
+	return v
 }
 
 func runProvingRounds(
@@ -243,18 +262,26 @@ func runProving(
 	mode, runDir, before, after string,
 	opts Options,
 	fn func(runDir, before, after string, out io.Writer) error,
-) error {
-	var g errGuard
-	absBefore := guardVal(&g, func() (string, error) { return filepath.Abs(before) })
-	absAfter := guardVal(&g, func() (string, error) { return filepath.Abs(after) })
-	g.run(func() error { return runCompareGen(rt, runDir, opts) })
-	g.run(func() error { return runCompareUp(rt, runDir, opts) })
-	if g.err != nil {
-		return g.err
+) (retErr error) {
+	absBefore, err := filepath.Abs(before)
+	if err != nil {
+		return err
+	}
+	absAfter, err := filepath.Abs(after)
+	if err != nil {
+		return err
+	}
+	if err = runCompareGen(rt, runDir, opts); err != nil {
+		return err
 	}
 	defer func() {
-		_ = runCompareDown(rt, runDir, opts)
+		if downErr := runCompareDown(rt, runDir, opts); downErr != nil {
+			retErr = errors.Join(retErr, downErr)
+		}
 	}()
+	if err = runCompareUp(rt, runDir, opts); err != nil {
+		return err
+	}
 
 	outFile, err := os.OpenFile(filepath.Join(runDir, mode+".jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -271,14 +298,23 @@ type provingCase struct {
 	count    int
 }
 
+func uploadAndConfigure(rt *runtime.Runtime, runDir string, opts Options, addrs []string) error {
+	if err := uploadProvingData(rt, runDir, opts); err != nil {
+		return err
+	}
+	return configureProving(runDir, addrs)
+}
+
 func runProvingRequest(
 	rt *runtime.Runtime,
 	runDir, before, after, casesFilter string,
 	out io.Writer,
 	opts Options,
 ) error {
-	var g errGuard
-	keys := guardVal(&g, func() ([]string, error) { return readKeys(runDir) })
+	keys, err := readKeys(runDir)
+	if err != nil {
+		return err
+	}
 	segs := make([][2]string, defaultSets)
 	for i := range defaultSets {
 		n := setName(i)
@@ -287,28 +323,36 @@ func runProvingRequest(
 			segmentFile([]string{"seg-" + n}),
 		}
 	}
-	g.run(func() error { return writeFiles(segs) })
-	g.run(func() error { return uploadProvingData(rt, runDir, opts) })
-	g.run(func() error { return configureProving(runDir, []string{fmt.Sprintf("127.0.0.1:%d", opts.ValkeyPort)}) })
-	baseBoot := guardVal(&g, func() ([]byte, error) { return os.ReadFile(filepath.Join(runDir, "cfg/bootstrap.yaml")) })
+	if err = writeFiles(segs); err != nil {
+		return err
+	}
+	if err = uploadAndConfigure(rt, runDir, opts, []string{fmt.Sprintf("127.0.0.1:%d", opts.ValkeyPort)}); err != nil {
+		return err
+	}
+	baseBoot, err := os.ReadFile(filepath.Join(runDir, "cfg/bootstrap.yaml"))
+	if err != nil {
+		return err
+	}
 	var enriched strings.Builder
 	enriched.Write(baseBoot)
 	enriched.WriteString("evaluation:\n  contextEnrichment:\n")
 	for i := range 8 {
 		fmt.Fprintf(&enriched, "    enriched%d: value-%d\n", i, i)
 	}
-	g.run(func() error { return writeFileString(filepath.Join(runDir, "cfg/enriched.yaml"), enriched.String()) })
-	plain := guardVal(
-		&g,
-		func() ([]map[string]any, error) { return readJSONLLines(filepath.Join(runDir, "body-plain.jsonl")) },
-	)
-	seg := guardVal(
-		&g,
-		func() ([]map[string]any, error) { return readJSONLLines(filepath.Join(runDir, "body-segment.jsonl")) },
-	)
-	badKey := guardVal(&g, newUUIDv4)
-	if g.err != nil {
-		return g.err
+	if err = writeFileString(filepath.Join(runDir, "cfg/enriched.yaml"), enriched.String()); err != nil {
+		return err
+	}
+	plain, err := readJSONLLines(filepath.Join(runDir, "body-plain.jsonl"))
+	if err != nil {
+		return err
+	}
+	seg, err := readJSONLLines(filepath.Join(runDir, "body-segment.jsonl"))
+	if err != nil {
+		return err
+	}
+	badKey, err := newUUIDv4()
+	if err != nil {
+		return err
 	}
 	baseURL := "http://" + opts.APIAddr + "/ofrep/v1/evaluate/flags"
 	planSpecs := []struct {
@@ -326,12 +370,11 @@ func runProvingRequest(
 	}
 	plans := make(map[string]string, len(planSpecs))
 	for _, spec := range planSpecs {
-		plans[spec.name] = guardVal(&g, func() (string, error) {
-			return writePlan(rt.Ctx, runDir, "req", spec.keys, spec.name, spec.rows, opts, false, 0)
-		})
-	}
-	if g.err != nil {
-		return g.err
+		planPath, pErr := writePlan(rt.Ctx, runDir, "req", spec.keys, spec.name, spec.rows, opts, false, 0)
+		if pErr != nil {
+			return pErr
+		}
+		plans[spec.name] = planPath
 	}
 	groups := []struct {
 		config string
@@ -354,12 +397,12 @@ func runProvingRequest(
 		},
 	}
 	wanted := parseCaseFilter(casesFilter)
-	for _, g := range groups {
-		chosen := filterCases(g.cases, wanted)
+	for _, grp := range groups {
+		chosen := filterCases(grp.cases, wanted)
 		if len(chosen) == 0 {
 			continue
 		}
-		if err := runProvingRounds(rt, runDir, before, after, g.config, opts,
+		if err := runProvingRounds(rt, runDir, before, after, grp.config, opts,
 			func(relay *nativeRelay, round int, label string) error {
 				for _, c := range chosen {
 					res, mErr := measureWithCPU(
@@ -410,10 +453,12 @@ func runDelayedProxy(ctx context.Context, opts Options) error {
 	if err != nil {
 		return fmt.Errorf("listen proxy on %d: %w", opts.ProxyPort, err)
 	}
-	return serveDelayedProxy(ctx, ln, fmt.Sprintf("127.0.0.1:%d", opts.ValkeyPort), opts.Delay)
+	return ServeDelayedProxy(ctx, ln, fmt.Sprintf("127.0.0.1:%d", opts.ValkeyPort), opts.Delay)
 }
 
-func serveDelayedProxy(ctx context.Context, ln net.Listener, upstreamAddr string, delay time.Duration) error {
+// ServeDelayedProxy accepts connections on ln and forwards client-to-upstream traffic
+// delayed by delay until ctx is cancelled.
+func ServeDelayedProxy(ctx context.Context, ln net.Listener, upstreamAddr string, delay time.Duration) error {
 	defer func() { _ = ln.Close() }()
 	go func() {
 		<-ctx.Done()
@@ -460,15 +505,23 @@ type delayedChunk struct {
 
 func delayedCopy(src net.Conn, dst net.Conn, delay time.Duration) {
 	queue := make(chan delayedChunk, 256)
+	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for item := range queue {
 			if wait := time.Until(item.due); wait > 0 {
 				timer := time.NewTimer(wait)
-				<-timer.C
+				select {
+				case <-timer.C:
+				case <-stop:
+					timer.Stop()
+					return
+				}
 			}
 			if _, err := dst.Write(item.data); err != nil {
+				close(stop)
+				_ = src.Close()
 				return
 			}
 		}
@@ -479,7 +532,14 @@ func delayedCopy(src net.Conn, dst net.Conn, delay time.Duration) {
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
-			queue <- delayedChunk{due: time.Now().Add(delay), data: chunk}
+			select {
+			case queue <- delayedChunk{due: time.Now().Add(delay), data: chunk}:
+			case <-stop:
+				close(queue)
+				<-done
+				_ = dst.Close()
+				return
+			}
 		}
 		if err != nil {
 			break
@@ -495,26 +555,26 @@ func sendBulks(ctx context.Context, apiAddr string, count int, tag string) (map[
 	times := make([]float64, 0, count)
 	seen := make(map[[3]int]struct{})
 	target := "http://" + apiAddr + "/ofrep/v1/evaluate/flags"
-	var g errGuard
 	for i := range count {
 		ctxPayload := map[string]any{"context": map[string]any{"targetingKey": fmt.Sprintf("%s-%d", tag, i)}}
-		payload := guardVal(&g, func() ([]byte, error) { return json.Marshal(ctxPayload) })
-		req := guardVal(&g, func() (*http.Request, error) {
-			r, rErr := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
-			if rErr != nil {
-				return nil, rErr
-			}
-			r.Header.Set("Content-Type", "application/json")
-			return r, nil
-		})
+		payload, err := json.Marshal(ctxPayload)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
 		t0 := time.Now()
-		resp := guardVal(&g, func() (*http.Response, error) { return client.Do(req) })
-		data := guardVal(&g, func() ([]byte, error) {
-			defer func() { _ = resp.Body.Close() }()
-			return io.ReadAll(resp.Body)
-		})
-		if g.err != nil {
-			return nil, g.err
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		data, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return nil, readErr
 		}
 		times = append(times, time.Since(t0).Seconds()*1000)
 		var decoded struct {
@@ -532,7 +592,7 @@ func sendBulks(ctx context.Context, apiAddr string, count int, tag string) (map[
 	sort.Float64s(times)
 	pick := func(q float64) float64 {
 		idx := int(float64(len(times)-1) * q)
-		return math.RoundToEven(times[idx]*100) / 100
+		return round2Float(times[idx])
 	}
 	sum := 0.0
 	for _, t := range times {
@@ -555,7 +615,7 @@ func sendBulks(ctx context.Context, apiAddr string, count int, tag string) (map[
 		"requests":            count,
 		"p50_ms":              pick(0.5),
 		"p99_ms":              pick(0.99),
-		"mean_ms":             math.RoundToEven((sum/float64(count))*100) / 100,
+		"mean_ms":             round2Float(sum / float64(count)),
 		"status_flags_errors": tuples,
 	}, nil
 }
@@ -566,7 +626,6 @@ func runProvingPublic(
 	out io.Writer,
 	opts Options,
 ) error {
-	var g errGuard
 	_ = os.RemoveAll(filepath.Join(runDir, "data"))
 	for i := range defaultSetsPub {
 		p := fmt.Sprintf("p%d", i)
@@ -577,19 +636,20 @@ func runProvingPublic(
 			"%s-flag:\n  variations: {enabled: true, disabled: false}\n  targeting:\n"+
 				"    - {name: beta, query: 'targetingKey in segment(\"%s\")', variation: enabled}\n"+
 				"  defaultRule: {name: default, variation: disabled}\n", p, segName)
-		g.run(func() error {
-			return writeFiles([][2]string{
-				{filepath.Join(runDir, "data/sets", p+".yaml"), setText},
-				{filepath.Join(runDir, "data/flags", p+".yaml"), flagText},
-				{filepath.Join(runDir, "data/segs", p+".yaml"), segmentFile([]string{segName})},
-			})
-		})
+		if err := writeFiles([][2]string{
+			{filepath.Join(runDir, "data/sets", p+".yaml"), setText},
+			{filepath.Join(runDir, "data/flags", p+".yaml"), flagText},
+			{filepath.Join(runDir, "data/segs", p+".yaml"), segmentFile([]string{segName})},
+		}); err != nil {
+			return err
+		}
 	}
-	g.run(func() error { return uploadProvingData(rt, runDir, opts) })
-	g.run(func() error { return configureProving(runDir, []string{fmt.Sprintf("127.0.0.1:%d", opts.ProxyPort)}) })
-	st := guardVal(&g, func() (runState, error) { return loadState(runDir) })
-	if g.err != nil {
-		return g.err
+	if err := uploadAndConfigure(rt, runDir, opts, []string{fmt.Sprintf("127.0.0.1:%d", opts.ProxyPort)}); err != nil {
+		return err
+	}
+	st, err := loadState(runDir)
+	if err != nil {
+		return err
 	}
 	proxyCtx, cancelProxy := context.WithCancel(rt.Ctx)
 	defer cancelProxy()
@@ -598,31 +658,35 @@ func runProvingPublic(
 		return fmt.Errorf("listen proxy on %d: %w", opts.ProxyPort, err)
 	}
 	go func() {
-		_ = serveDelayedProxy(proxyCtx, ln, fmt.Sprintf("127.0.0.1:%d", opts.ValkeyPort), opts.Delay)
+		_ = ServeDelayedProxy(proxyCtx, ln, fmt.Sprintf("127.0.0.1:%d", opts.ValkeyPort), opts.Delay)
 	}()
 
 	vkID := st.getID("vk")
 	return runProvingRounds(rt, runDir, before, after, "cfg/bootstrap.yaml", opts,
 		func(relay *nativeRelay, round int, label string) error {
-			var rg errGuard
-			rg.run(func() error {
-				_, bErr := sendBulks(rt.Ctx, opts.APIAddr, 50, fmt.Sprintf("warm-%d-%s", round, label))
+			if _, bErr := sendBulks(rt.Ctx, opts.APIAddr, 50, fmt.Sprintf("warm-%d-%s", round, label)); bErr != nil {
 				return bErr
-			})
-			callsBefore, _ := valkeyCalls(rt.Ctx, opts, vkID)
-			cpuBefore := guardVal(&rg, func() (float64, error) {
-				return readCPUSeconds(opts.ProcRoot, relay.pid(), opts.ClkTck)
-			})
-			res := guardVal(&rg, func() (map[string]any, error) {
-				return sendBulks(rt.Ctx, opts.APIAddr, 1000, fmt.Sprintf("id-%d-%s", round, label))
-			})
-			cpuAfter := guardVal(&rg, func() (float64, error) {
-				return readCPUSeconds(opts.ProcRoot, relay.pid(), opts.ClkTck)
-			})
-			if rg.err != nil {
-				return rg.err
 			}
-			callsAfter, _ := valkeyCalls(rt.Ctx, opts, vkID)
+			callsBefore, _, cErr := valkeyCalls(rt.Ctx, opts, vkID)
+			if cErr != nil {
+				return cErr
+			}
+			cpuBefore, cErr := readCPUSeconds(opts.ProcRoot, relay.pid(), opts.ClkTck)
+			if cErr != nil {
+				return cErr
+			}
+			res, sErr := sendBulks(rt.Ctx, opts.APIAddr, 1000, fmt.Sprintf("id-%d-%s", round, label))
+			if sErr != nil {
+				return sErr
+			}
+			cpuAfter, cErr := readCPUSeconds(opts.ProcRoot, relay.pid(), opts.ClkTck)
+			if cErr != nil {
+				return cErr
+			}
+			callsAfter, _, cErr := valkeyCalls(rt.Ctx, opts, vkID)
+			if cErr != nil {
+				return cErr
+			}
 			storeCalls := make(map[string]int64)
 			for k, v := range callsAfter {
 				if k != "info" && v != callsBefore[k] {
@@ -666,14 +730,40 @@ func parseNodeCounters(text string) map[string]int64 {
 	return row
 }
 
-func clusterCounters(ctx context.Context, opts Options, ids []string, ports []int) []map[string]int64 {
+func clusterCounters(ctx context.Context, opts Options, ids []string, ports []int) ([]map[string]int64, error) {
 	totals := make([]map[string]int64, len(ids))
 	for i := range ids {
-		statsOut, _ := clusterNode(ctx, opts, ids[i], ports[i], "INFO", "stats")
-		cmdOut, _ := clusterNode(ctx, opts, ids[i], ports[i], "INFO", "commandstats")
+		statsOut, err := clusterNode(ctx, opts, ids[i], ports[i], "INFO", "stats")
+		if err != nil {
+			return nil, fmt.Errorf("cluster node %d stats: %w", i, err)
+		}
+		cmdOut, err := clusterNode(ctx, opts, ids[i], ports[i], "INFO", "commandstats")
+		if err != nil {
+			return nil, fmt.Errorf("cluster node %d commandstats: %w", i, err)
+		}
 		totals[i] = parseNodeCounters(statsOut + cmdOut)
 	}
-	return totals
+	return totals, nil
+}
+
+func waitClusterPing(ctx context.Context, opts Options, ids []string, ports []int) error {
+	for range 100 {
+		allOK := true
+		for i := range ids {
+			pong, err := clusterNode(ctx, opts, ids[i], ports[i], "PING")
+			if err != nil || !strings.Contains(strings.ToUpper(pong), "PONG") {
+				allOK = false
+				break
+			}
+		}
+		if allOK {
+			return nil
+		}
+		if err := sleepCtx(ctx, opts.PollInterval); err != nil {
+			return err
+		}
+	}
+	return errors.New("cluster nodes did not answer PING")
 }
 
 func runProvingCluster(
@@ -703,6 +793,9 @@ func runProvingCluster(
 		ids[i] = st.getID(key)
 		addresses[i] = fmt.Sprintf("127.0.0.1:%d", port)
 	}
+	if err = waitClusterPing(rt.Ctx, opts, ids, ports); err != nil {
+		return err
+	}
 	createArgs := append([]string{"--cluster", "create"}, addresses...)
 	createArgs = append(createArgs, "--cluster-replicas", "0", "--cluster-yes")
 	if _, err = clusterNode(rt.Ctx, opts, ids[0], ports[0], createArgs...); err != nil {
@@ -722,32 +815,27 @@ func runProvingCluster(
 			ready = true
 			break
 		}
-		if opts.PollInterval > 0 {
-			timer := time.NewTimer(opts.PollInterval)
-			select {
-			case <-timer.C:
-			case <-rt.Ctx.Done():
-				timer.Stop()
-				return rt.Ctx.Err()
-			}
+		if err = sleepCtx(rt.Ctx, opts.PollInterval); err != nil {
+			return err
 		}
 	}
 	if !ready {
 		return errors.New("cluster not ready")
 	}
-	var g errGuard
 	names := make([]string, defaultClSegs)
 	for i := range defaultClSegs {
 		names[i] = fmt.Sprintf("seg-c%02d", i)
-		g.run(func() error {
-			_, cErr := clusterNode(rt.Ctx, opts, ids[0], ports[0],
-				"-c", "SADD", fmt.Sprintf("semaphore:segment:{%s}", names[i]), "member")
+		if _, cErr := clusterNode(rt.Ctx, opts, ids[0], ports[0],
+			"-c", "SADD", fmt.Sprintf("semaphore:segment:{%s}", names[i]), "member"); cErr != nil {
 			return cErr
-		})
+		}
 	}
-	keys := guardVal(&g, func() ([]string, error) { return readKeys(runDir) })
-	if g.err != nil {
-		return g.err
+	keys, err := readKeys(runDir)
+	if err != nil {
+		return err
+	}
+	if err = requireMinKeys(keys, 1, "runProvingCluster"); err != nil {
+		return err
 	}
 	key := keys[0]
 	_ = os.RemoveAll(filepath.Join(runDir, "data"))
@@ -759,29 +847,31 @@ func runProvingCluster(
 				"    - {name: beta, query: 'targetingKey in segment(\"%s\")', variation: enabled}\n"+
 				"  defaultRule: {name: default, variation: disabled}\n", n, n)
 	}
-	g.run(func() error {
-		return writeFiles([][2]string{
-			{filepath.Join(runDir, "data/sets/c.yaml"), setYAML},
-			{filepath.Join(runDir, "data/flags/c.yaml"), flags.String()},
-			{filepath.Join(runDir, "data/segs/c.yaml"), segmentFile(names)},
-		})
-	})
-	g.run(func() error { return uploadProvingData(rt, runDir, opts) })
-	g.run(func() error { return configureProving(runDir, addresses) })
-	mkPlan := func(tag string, count int) string {
-		return guardVal(&g, func() (string, error) {
-			rows := make([]map[string]any, count)
-			for i := range count {
-				rows[i] = map[string]any{"context": map[string]any{"targetingKey": fmt.Sprintf("%s-%d", tag, i)}}
-			}
-			return writePlan(rt.Ctx, runDir, "cl", []string{key}, tag, rows, opts, false, 0)
-		})
+	if err = writeFiles([][2]string{
+		{filepath.Join(runDir, "data/sets/c.yaml"), setYAML},
+		{filepath.Join(runDir, "data/flags/c.yaml"), flags.String()},
+		{filepath.Join(runDir, "data/segs/c.yaml"), segmentFile(names)},
+	}); err != nil {
+		return err
+	}
+	if err = uploadAndConfigure(rt, runDir, opts, addresses); err != nil {
+		return err
+	}
+	mkPlan := func(tag string, count int) (string, error) {
+		rows := make([]map[string]any, count)
+		for i := range count {
+			rows[i] = map[string]any{"context": map[string]any{"targetingKey": fmt.Sprintf("%s-%d", tag, i)}}
+		}
+		return writePlan(rt.Ctx, runDir, "cl", []string{key}, tag, rows, opts, false, 0)
 	}
 	const count, warm = 60000, 5000
-	measuredPlan := mkPlan("id", count)
-	warmPlan := mkPlan("warm", warm)
-	if g.err != nil {
-		return g.err
+	measuredPlan, err := mkPlan("id", count)
+	if err != nil {
+		return err
+	}
+	warmPlan, err := mkPlan("warm", warm)
+	if err != nil {
+		return err
 	}
 	targetURL := "http://" + opts.APIAddr + "/ofrep/v1/evaluate/flags"
 	return runProvingRounds(rt, runDir, before, after, "cfg/bootstrap.yaml", opts,
@@ -789,15 +879,19 @@ func runProvingCluster(
 			if _, lErr := runLoadCount(rt.Ctx, opts, targetURL, warmPlan, warm); lErr != nil {
 				return lErr
 			}
-			beforeCtr := clusterCounters(rt.Ctx, opts, ids, ports)
-			var afterCtr []map[string]int64
+			beforeCtr, cErr := clusterCounters(rt.Ctx, opts, ids, ports)
+			if cErr != nil {
+				return cErr
+			}
 			res, mErr := measureCPUAndRSS(opts, relay.pid(), func() (map[string]any, error) {
-				r, lErr := runLoadCount(rt.Ctx, opts, targetURL, measuredPlan, count)
-				afterCtr = clusterCounters(rt.Ctx, opts, ids, ports)
-				return r, lErr
+				return runLoadCount(rt.Ctx, opts, targetURL, measuredPlan, count)
 			})
 			if mErr != nil {
 				return mErr
+			}
+			afterCtr, cErr := clusterCounters(rt.Ctx, opts, ids, ports)
+			if cErr != nil {
+				return cErr
 			}
 			nodes := make([]map[string]int64, len(afterCtr))
 			for i := range afterCtr {

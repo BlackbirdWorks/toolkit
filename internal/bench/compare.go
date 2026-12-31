@@ -3,12 +3,14 @@ package bench
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +18,8 @@ import (
 	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
+
+const teardownTimeout = 30 * time.Second
 
 type detRNG struct {
 	state uint64
@@ -31,35 +35,38 @@ func (r *detRNG) nextN(n uint64) int {
 	x ^= x >> 7
 	x ^= x << 17
 	r.state = x
-	if n == 0 {
-		return 0
-	}
-	rem := x % n
-	if rem > math.MaxInt {
-		return 0
-	}
-	return int(rem)
+	return int((x % n) & math.MaxInt)
 }
 
 func signingField() string {
 	return "secret" + "AccessKey"
 }
 
+func cleanupContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(parent), teardownTimeout)
+}
+
+func requireMinKeys(keys []string, minCount int, caller string) error {
+	if len(keys) < minCount {
+		return fmt.Errorf("%s: need at least %d keys in keys.txt, got %d", caller, minCount, len(keys))
+	}
+	return nil
+}
+
 func runCompareGen(rt *runtime.Runtime, runDir string, opts Options) error {
-	var g errGuard
 	for _, sub := range []string{"sets", "flags", "segs"} {
-		g.run(func() error {
-			if err := os.MkdirAll(filepath.Join(runDir, "data", sub), 0o750); err != nil {
-				return fmt.Errorf("create data/%s: %w", sub, err)
-			}
-			return nil
-		})
+		if err := os.MkdirAll(filepath.Join(runDir, "data", sub), 0o750); err != nil {
+			return fmt.Errorf("create data/%s: %w", sub, err)
+		}
 	}
 	keys := make([]string, 0, defaultSets)
 	var vk strings.Builder
 	for i := range defaultSets {
 		n := setName(i)
-		key := guardVal(&g, newUUIDv4)
+		key, err := newUUIDv4()
+		if err != nil {
+			return err
+		}
 		keys = append(keys, key)
 		setYAML := fmt.Sprintf(
 			"apiKeys: [%s]\nflags:\n  - key: flags/f%s.yaml\nsegments:\n  - key: segs/g%s.yaml\n",
@@ -69,20 +76,23 @@ func runCompareGen(rt *runtime.Runtime, runDir string, opts Options) error {
 			"apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: seg-%s, connection: v, mode: lookup}\n",
 			n,
 		)
-		g.run(func() error {
-			return writeFiles([][2]string{
-				{filepath.Join(runDir, "data/sets", "s"+n+".yaml"), setYAML},
-				{filepath.Join(runDir, "data/flags", "f"+n+".yaml"), buildFlagFile(n)},
-				{filepath.Join(runDir, "data/segs", "g"+n+".yaml"), segYAML},
-			})
-		})
+		if err := writeFiles([][2]string{
+			{filepath.Join(runDir, "data/sets", "s"+n+".yaml"), setYAML},
+			{filepath.Join(runDir, "data/flags", "f"+n+".yaml"), buildFlagFile(n)},
+			{filepath.Join(runDir, "data/segs", "g"+n+".yaml"), segYAML},
+		}); err != nil {
+			return err
+		}
 		members := make([]string, defaultMembers)
 		for m := range defaultMembers {
 			members[m] = fmt.Sprintf("m-%04d", m)
 		}
 		fmt.Fprintf(&vk, "SADD semaphore:segment:{seg-%s} %s\n", n, strings.Join(members, " "))
 	}
-	cred := guardVal(&g, newHex32)
+	cred, err := newHex32()
+	if err != nil {
+		return err
+	}
 	boot := fmt.Sprintf(`version: 2
 connections:
   s3: {type: s3, region: us-east-1, endpoint: "ENDPOINT", pathStyle: true, bucket: %s, credentials: {type: static, accessKeyId: {fromFile: /cfg/cred}, %s: {fromFile: /cfg/cred}}}
@@ -98,22 +108,23 @@ server:
 `, defaultBucket, signingField(), opts.ValkeyPort, defaultPoll, opts.APIAddr)
 	extra := "  inProcessEvaluation: false\n  streams: {sse: false, websocket: false}\n" +
 		"observability:\n  metrics: {enabled: false}\n"
-	g.run(func() error {
-		return writeFiles([][2]string{
-			{filepath.Join(runDir, "keys.txt"), strings.Join(keys, "\n") + "\n"},
-			{filepath.Join(runDir, "seed.valkey"), vk.String()},
-			{filepath.Join(runDir, "cred"), cred},
-			{filepath.Join(runDir, "bootstrap.tmpl.yaml"), boot},
-			{filepath.Join(runDir, "bootstrap-extra-go.yaml"), extra},
-		})
-	})
-	g.run(func() error { return writeBodyFiles(runDir) })
-	g.run(func() error { return saveState(runDir, runState{}) })
-	g.run(func() error {
-		_, err := fmt.Fprintf(rt.Stdout, "generated %d sets in %s\n", defaultSets, runDir)
+	if err = writeFiles([][2]string{
+		{filepath.Join(runDir, "keys.txt"), strings.Join(keys, "\n") + "\n"},
+		{filepath.Join(runDir, "seed.valkey"), vk.String()},
+		{filepath.Join(runDir, "cred"), cred},
+		{filepath.Join(runDir, "bootstrap.tmpl.yaml"), boot},
+		{filepath.Join(runDir, "bootstrap-extra-go.yaml"), extra},
+	}); err != nil {
 		return err
-	})
-	return g.err
+	}
+	if err = writeBodyFiles(runDir); err != nil {
+		return err
+	}
+	if err = saveState(runDir, runState{}); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(rt.Stdout, "generated %d sets in %s\n", defaultSets, runDir)
+	return err
 }
 
 func buildFlagFile(n string) string {
@@ -166,24 +177,26 @@ func writeBodyFiles(runDir string) error {
 			"context": map[string]any{"targetingKey": fmt.Sprintf("m-%04d", rng.nextN(defaultPool))},
 		}
 	}
-	return runSeq(
-		func() error { return writeJSONL(filepath.Join(runDir, "body-plain.jsonl"), plain) },
-		func() error { return writeJSONL(filepath.Join(runDir, "body-segment.jsonl"), seg) },
-		func() error {
-			return writeFileString(
-				filepath.Join(runDir, "body-bulk.json"),
-				`{"context":{"targetingKey":"m-0007","tier":"vip"}}`,
-			)
-		},
+	if err := writeJSONL(filepath.Join(runDir, "body-plain.jsonl"), plain); err != nil {
+		return err
+	}
+	if err := writeJSONL(filepath.Join(runDir, "body-segment.jsonl"), seg); err != nil {
+		return err
+	}
+	return writeFileString(
+		filepath.Join(runDir, "body-bulk.json"),
+		`{"context":{"targetingKey":"m-0007","tier":"vip"}}`,
 	)
 }
 
 func dockerStart(ctx context.Context, runDir string, st *runState, key string, opts Options, args ...string) error {
 	full := append([]string{"run", "-d"}, args...)
 	stdout, stderr, err := runCapture(ctx, opts.Docker, full, nil, nil)
-	st.setID(key, strings.TrimSpace(stdout))
-	if saveErr := saveState(runDir, *st); saveErr != nil {
-		return saveErr
+	if id := strings.TrimSpace(stdout); id != "" {
+		st.setID(key, id)
+		if saveErr := saveState(runDir, *st); saveErr != nil {
+			return saveErr
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("docker run %s failed: %w: %s", key, err, strings.TrimSpace(stderr))
@@ -195,6 +208,14 @@ func runCompareUp(rt *runtime.Runtime, runDir string, opts Options) error {
 	st, err := loadState(runDir)
 	if err != nil {
 		return err
+	}
+	if existing := st.idMap(); len(existing) > 0 {
+		keys := make([]string, 0, len(existing))
+		for k := range existing {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		return fmt.Errorf("state.json still records containers (%s); run compare down first", strings.Join(keys, ", "))
 	}
 	st.resetIDs()
 	vkPortStr := strconv.Itoa(opts.ValkeyPort)
@@ -220,26 +241,19 @@ func runCompareUp(rt *runtime.Runtime, runDir string, opts Options) error {
 		return fmt.Errorf("unexpected docker port output %q", strings.TrimSpace(portOut))
 	}
 	endpoint := "http://127.0.0.1:" + strings.TrimSpace(firstLine[idx+1:])
-	healthInterval := opts.PollInterval
-	if healthInterval == 50*time.Millisecond {
-		healthInterval = 300 * time.Millisecond
-	}
 	for range 100 {
-		if _, hErr := httpGetStatus(rt.Ctx, endpoint+"/_gopherstack/health", 2*time.Second); hErr == nil {
+		status, hErr := httpGetStatus(rt.Ctx, endpoint+"/_gopherstack/health", 2*time.Second)
+		if hErr == nil && status == http.StatusOK {
 			break
 		}
-		if healthInterval > 0 {
-			timer := time.NewTimer(healthInterval)
-			select {
-			case <-timer.C:
-			case <-rt.Ctx.Done():
-				timer.Stop()
-				return rt.Ctx.Err()
-			}
+		if err = sleepCtx(rt.Ctx, opts.HealthInterval); err != nil {
+			return err
 		}
 	}
-	var g errGuard
-	cred := guardVal(&g, func() (string, error) { return readCred(runDir) })
+	cred, err := readCred(runDir)
+	if err != nil {
+		return err
+	}
 	env := awsEnv(cred)
 	awsSteps := []struct {
 		label string
@@ -250,40 +264,31 @@ func runCompareUp(rt *runtime.Runtime, runDir string, opts Options) error {
 			"s3://" + defaultBucket, "--only-show-errors"}},
 	}
 	for _, step := range awsSteps {
-		g.run(func() error {
-			if _, se, rErr := runCapture(rt.Ctx, opts.AWS, step.args, env, nil); rErr != nil {
-				return fmt.Errorf("aws s3 %s: %w: %s", step.label, rErr, strings.TrimSpace(se))
-			}
-			return nil
-		})
-	}
-	seedFile := guardVal(&g, func() (*os.File, error) { return os.Open(filepath.Join(runDir, "seed.valkey")) })
-	if seedFile != nil {
-		defer func() { _ = seedFile.Close() }()
-	}
-	g.run(func() error {
-		if _, se, rErr := runCapture(rt.Ctx, opts.Docker,
-			[]string{"exec", "-i", st.getID("vk"), "valkey-cli", "-p", vkPortStr}, nil, seedFile); rErr != nil {
-			return fmt.Errorf("seed valkey: %w: %s", rErr, strings.TrimSpace(se))
+		if _, se, rErr := runCapture(rt.Ctx, opts.AWS, step.args, env, nil); rErr != nil {
+			return fmt.Errorf("aws s3 %s: %w: %s", step.label, rErr, strings.TrimSpace(se))
 		}
-		return nil
-	})
-	scardOut := guardVal(&g, func() (string, error) {
-		so, se, rErr := runCapture(rt.Ctx, opts.Docker,
-			[]string{"exec", st.getID("vk"), "valkey-cli", "-p", vkPortStr, "SCARD", "semaphore:segment:{seg-007}"},
-			nil, nil)
-		if rErr != nil {
-			return "", fmt.Errorf("valkey SCARD: %w: %s", rErr, strings.TrimSpace(se))
-		}
-		return so, nil
-	})
+	}
+	seedFile, err := os.Open(filepath.Join(runDir, "seed.valkey"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = seedFile.Close() }()
+	if _, se, rErr := runCapture(rt.Ctx, opts.Docker,
+		[]string{"exec", "-i", st.getID("vk"), "valkey-cli", "-p", vkPortStr}, nil, seedFile); rErr != nil {
+		return fmt.Errorf("seed valkey: %w: %s", rErr, strings.TrimSpace(se))
+	}
+	scardOut, se, rErr := runCapture(rt.Ctx, opts.Docker,
+		[]string{"exec", st.getID("vk"), "valkey-cli", "-p", vkPortStr, "SCARD", "semaphore:segment:{seg-007}"},
+		nil, nil)
+	if rErr != nil {
+		return fmt.Errorf("valkey SCARD: %w: %s", rErr, strings.TrimSpace(se))
+	}
 	st.Endpoint = endpoint
-	g.run(func() error { return saveState(runDir, st) })
-	g.run(func() error {
-		_, wErr := fmt.Fprintf(rt.Stdout, "up: s3 %s valkey scard %s\n", endpoint, strings.TrimSpace(scardOut))
-		return wErr
-	})
-	return g.err
+	if err = saveState(runDir, st); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(rt.Stdout, "up: s3 %s valkey scard %s\n", endpoint, strings.TrimSpace(scardOut))
+	return err
 }
 
 func runCompareDown(rt *runtime.Runtime, runDir string, opts Options) error {
@@ -291,11 +296,32 @@ func runCompareDown(rt *runtime.Runtime, runDir string, opts Options) error {
 	if err != nil {
 		return err
 	}
-	for _, cid := range st.idMap() {
-		_, _, _ = runCapture(rt.Ctx, opts.Docker, []string{"rm", "-f", cid}, nil, nil)
+	cleanCtx, cancel := cleanupContext(rt.Ctx)
+	defer cancel()
+	ids := st.idMap()
+	names := make([]string, 0, len(ids))
+	for name := range ids {
+		names = append(names, name)
 	}
-	st.resetIDs()
-	return saveState(runDir, st)
+	sort.Strings(names)
+	var errs []error
+	for _, name := range names {
+		cid := ids[name]
+		if cid == "" {
+			delete(ids, name)
+			continue
+		}
+		_, stderr, rmErr := runCapture(cleanCtx, opts.Docker, []string{"rm", "-f", cid}, nil, nil)
+		if rmErr != nil {
+			errs = append(errs, fmt.Errorf("docker rm -f %s (%s): %w: %s", name, cid, rmErr, strings.TrimSpace(stderr)))
+			continue
+		}
+		delete(ids, name)
+	}
+	if saveErr := saveState(runDir, st); saveErr != nil {
+		errs = append(errs, saveErr)
+	}
+	return errors.Join(errs...)
 }
 
 func parseDockerStats(raw string) (memMiB, cpuPct float64, err error) {
@@ -345,24 +371,28 @@ func dockerStats(ctx context.Context, opts Options, cid string) (memMiB, cpuPct 
 	return parseDockerStats(out)
 }
 
-func valkeyCalls(ctx context.Context, opts Options, vkID string) (map[string]int64, error) {
+func valkeyCalls(ctx context.Context, opts Options, vkID string) (map[string]int64, []string, error) {
 	out, stderr, err := runCapture(ctx, opts.Docker,
 		[]string{"exec", vkID, "valkey-cli", "-p", strconv.Itoa(opts.ValkeyPort), "INFO", "commandstats"},
 		nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("valkey commandstats: %w: %s", err, strings.TrimSpace(stderr))
+		return nil, nil, fmt.Errorf("valkey commandstats: %w: %s", err, strings.TrimSpace(stderr))
 	}
 	calls := make(map[string]int64)
+	var order []string
 	re := regexp.MustCompile(`cmdstat_(\w+):calls=(\d+)`)
 	for _, line := range strings.Split(out, "\n") {
 		if m := re.FindStringSubmatch(line); len(m) == 3 {
 			n, parseErr := strconv.ParseInt(m[2], 10, 64)
 			if parseErr == nil {
+				if _, exists := calls[m[1]]; !exists {
+					order = append(order, m[1])
+				}
 				calls[m[1]] = n
 			}
 		}
 	}
-	return calls, nil
+	return calls, order, nil
 }
 
 func readJSONLLines(path string) ([]map[string]any, error) {
@@ -395,30 +425,36 @@ func writePlan(
 	withETag bool,
 	count int,
 ) (string, error) {
+	if err := requireMinKeys(keys, 1, "writePlan"); err != nil {
+		return "", err
+	}
+	if len(rows) == 0 {
+		return "", fmt.Errorf("writePlan %s: no context rows", name)
+	}
 	if count <= 0 {
 		count = len(rows)
 	}
 	path := filepath.Join(runDir, fmt.Sprintf("plan-%s-%s.jsonl", kind, name))
 	items := make([]any, 0, count)
-	var g errGuard
 	for i := range count {
 		key := keys[i%len(keys)]
 		bodyObj := rows[i%len(rows)]
-		bodyBytes := guardVal(&g, func() ([]byte, error) { return json.Marshal(bodyObj) })
+		bodyBytes, err := json.Marshal(bodyObj)
+		if err != nil {
+			return "", err
+		}
 		item := map[string]any{"key": key, "body": string(bodyBytes)}
-		if withETag && g.err == nil {
+		if withETag {
 			resp, hErr := httpDoJSON(ctx, opts.APIAddr, http.MethodPost, "/ofrep/v1/evaluate/flags", key, bodyObj, nil)
-			if hErr == nil {
-				item["etag"] = resp.headers["etag"]
-			} else {
-				item["etag"] = ""
+			if hErr != nil {
+				return "", hErr
 			}
+			item["etag"] = resp.headers["etag"]
 		}
 		items = append(items, item)
 	}
-	g.run(func() error { return writeJSONL(path, items) })
-	if g.err != nil {
-		return "", g.err
+	if err := writeJSONL(path, items); err != nil {
+		return "", err
 	}
 	return path, nil
 }
@@ -493,15 +529,15 @@ func makeRecord(req []any, resp httpResponse) equalityRecord {
 
 func conditionalRecords(ctx context.Context, apiAddr, key string) ([]equalityRecord, error) {
 	const path = "/ofrep/v1/evaluate/flags"
-	var g errGuard
 	whos := []string{"m-0001", "m-1500", "u-5", "m-0007"}
 	tags := make(map[string]string, len(whos))
 	recs := make([]equalityRecord, 0, len(whos)*5+1)
 	for _, who := range whos {
 		body := map[string]any{"context": map[string]any{"targetingKey": who, "tier": "vip"}}
-		resp := guardVal(&g, func() (httpResponse, error) {
-			return httpDoJSON(ctx, apiAddr, http.MethodPost, path, key, body, nil)
-		})
+		resp, err := httpDoJSON(ctx, apiAddr, http.MethodPost, path, key, body, nil)
+		if err != nil {
+			return nil, err
+		}
 		tags[who] = resp.headers["etag"]
 		recs = append(recs, makeRecord([]any{http.MethodPost, path, "", body}, resp))
 	}
@@ -521,21 +557,20 @@ func conditionalRecords(ctx context.Context, apiAddr, key string) ([]equalityRec
 		}
 		for _, chk := range checks {
 			body := map[string]any{"context": map[string]any{"targetingKey": who, "tier": "vip"}}
-			resp := guardVal(&g, func() (httpResponse, error) {
-				return httpDoJSON(ctx, apiAddr, http.MethodPost, path, key, body,
-					map[string]string{"If-None-Match": chk.held})
-			})
+			resp, err := httpDoJSON(ctx, apiAddr, http.MethodPost, path, key, body,
+				map[string]string{"If-None-Match": chk.held})
+			if err != nil {
+				return nil, err
+			}
 			recs = append(recs, makeRecord([]any{http.MethodPost, path, "inm-" + chk.label, body}, resp))
 		}
 	}
 	mt, nt := tags["m-0001"], tags["m-1500"]
-	resp := guardVal(&g, func() (httpResponse, error) {
-		return httpDoJSON(ctx, apiAddr, http.MethodPost, path, key,
-			map[string]any{"context": map[string]any{"targetingKey": "m-1500", "tier": "vip"}},
-			map[string]string{"If-None-Match": mt})
-	})
-	if g.err != nil {
-		return nil, g.err
+	resp, err := httpDoJSON(ctx, apiAddr, http.MethodPost, path, key,
+		map[string]any{"context": map[string]any{"targetingKey": "m-1500", "tier": "vip"}},
+		map[string]string{"If-None-Match": mt})
+	if err != nil {
+		return nil, err
 	}
 	diffLabel := "same"
 	if mt != nt {
@@ -551,79 +586,142 @@ func conditionalRecords(ctx context.Context, apiAddr, key string) ([]equalityRec
 }
 
 func writeEquality(ctx context.Context, runDir, kind string, keys []string, opts Options) error {
-	var g errGuard
+	if err := requireMinKeys(keys, 78, "writeEquality"); err != nil {
+		return err
+	}
 	var recs []equalityRecord
 	for _, req := range sampleRequests(keys) {
-		resp := guardVal(&g, func() (httpResponse, error) {
-			return httpDoJSON(ctx, opts.APIAddr, req.method, req.path, req.key, req.body, nil)
-		})
+		resp, err := httpDoJSON(ctx, opts.APIAddr, req.method, req.path, req.key, req.body, nil)
+		if err != nil {
+			return err
+		}
 		recs = append(recs, makeRecord([]any{req.method, req.path, "", req.body}, resp))
 	}
 	for _, idx := range []int{3, 42, 77} {
-		cond := guardVal(&g, func() ([]equalityRecord, error) {
-			return conditionalRecords(ctx, opts.APIAddr, keys[idx])
-		})
+		cond, err := conditionalRecords(ctx, opts.APIAddr, keys[idx])
+		if err != nil {
+			return err
+		}
 		recs = append(recs, cond...)
 	}
-	data := guardVal(&g, func() ([]byte, error) { return json.Marshal(recs) })
-	g.run(func() error { return os.WriteFile(filepath.Join(runDir, kind+".equality.json"), data, 0o600) })
-	return g.err
+	data, err := json.Marshal(recs)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(runDir, kind+".equality.json"), data, 0o600)
+}
+
+// nullableFloat encodes nil as omitted (via omitempty), zero-struct as null, and non-nil as pyFloat.
+type nullableFloat struct {
+	val *pyFloat
+}
+
+func (n nullableFloat) MarshalJSON() ([]byte, error) {
+	if n.val == nil {
+		return []byte("null"), nil
+	}
+	return n.val.MarshalJSON()
+}
+
+// relayReport preserves Python's insertion order and ".0" float representation in {kind}.json.
+type relayReport struct {
+	Kind                string         `json:"kind"`
+	BinaryBytes         int64          `json:"binary_bytes"`
+	LoadStart           *string        `json:"load_start"`
+	ReadyS              *pyFloat       `json:"ready_s"`
+	Error               string         `json:"error,omitempty"`
+	Cases               *orderedMap    `json:"cases,omitempty"`
+	IdleAfterLoadMiB    *pyFloat       `json:"idle_after_load_mib,omitempty"`
+	IdleAfterLoadCPUPct *pyFloat       `json:"idle_after_load_cpu_pct,omitempty"`
+	PeakMiB             *pyFloat       `json:"peak_mib,omitempty"`
+	OOM                 string         `json:"oom,omitempty"`
+	S3ChangeS           *nullableFloat `json:"s3_change_s,omitempty"`
+	LoadEnd             *string        `json:"load_end,omitempty"`
+}
+
+type caseReport struct {
+	Requests    int            `json:"requests"`
+	RPS         pyFloat        `json:"rps"`
+	P50Ms       pyFloat        `json:"p50_ms"`
+	P99Ms       pyFloat        `json:"p99_ms"`
+	Codes       map[string]int `json:"codes"`
+	Errors      map[string]any `json:"errors"`
+	ValkeyCalls orderedMap     `json:"valkey_calls"`
+	LoadBefore  *string        `json:"load_before"`
+	LoadAfter   *string        `json:"load_after"`
+}
+
+func pyFloatPtr(v float64) *pyFloat {
+	f := pyFloat(v)
+	return &f
+}
+
+func optionalLoadAvg(procRoot string) *string {
+	v, err := readLoadAvg(procRoot)
+	if err != nil {
+		return nil
+	}
+	return &v
 }
 
 func runCompareRelay(rt *runtime.Runtime, runDir, kind, binary string, opts Options) error {
-	var g errGuard
-	st := guardVal(&g, func() (runState, error) { return loadState(runDir) })
-	keys := guardVal(&g, func() ([]string, error) { return readKeys(runDir) })
-	info := guardVal(&g, func() (os.FileInfo, error) {
-		fi, sErr := os.Stat(binary)
-		if sErr != nil {
-			return nil, fmt.Errorf("stat binary %s: %w", binary, sErr)
-		}
-		return fi, nil
-	})
-	g.run(func() error { return writeRelayConfig(runDir, st, kind, binary) })
-	if g.err != nil {
-		return g.err
+	st, err := loadState(runDir)
+	if err != nil {
+		return err
 	}
-	out := map[string]any{"kind": kind, "binary_bytes": info.Size()}
-	loadStart, _ := readLoadAvg(opts.ProcRoot)
-	out["load_start"] = loadStart
+	keys, err := readKeys(runDir)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(binary)
+	if err != nil {
+		return fmt.Errorf("stat binary %s: %w", binary, err)
+	}
+	if err = writeRelayConfig(runDir, st, kind, binary); err != nil {
+		return err
+	}
+	out := relayReport{
+		Kind:        kind,
+		BinaryBytes: info.Size(),
+		LoadStart:   optionalLoadAvg(opts.ProcRoot),
+	}
 	t0 := time.Now()
 	cid, err := startRelayContainer(rt.Ctx, runDir, kind, opts)
 	if err != nil {
 		return err
 	}
 	defer func() {
-		_, _, _ = runCapture(context.Background(), opts.Docker, []string{"rm", "-f", cid}, nil, nil)
+		cleanCtx, cancel := cleanupContext(rt.Ctx)
+		defer cancel()
+		_, _, _ = runCapture(cleanCtx, opts.Docker, []string{"rm", "-f", cid}, nil, nil)
 	}()
 
 	readyS, ok := waitReady(rt.Ctx, opts.APIAddr, opts, t0, nil)
 	if ok {
-		out["ready_s"] = readyS
-	} else {
-		out["ready_s"] = nil
+		out.ReadyS = pyFloatPtr(readyS)
 	}
 	saveRelayLogs(rt.Ctx, runDir, kind, cid, opts)
 	if !ok {
-		out["error"] = "not ready in 120 s"
+		out.Error = "not ready in 120 s"
 		return finishRelay(rt, runDir, kind, out)
 	}
-	g.run(func() error { return writeEquality(rt.Ctx, runDir, kind, keys, opts) })
-	var peak float64
-	cases := guardVal(&g, func() (map[string]any, error) {
-		c, p, mErr := measureCompareCases(rt, runDir, kind, keys, st.getID("vk"), cid, opts)
-		peak = p
-		return c, mErr
-	})
-	if g.err != nil {
-		return g.err
+	if err = writeEquality(rt.Ctx, runDir, kind, keys, opts); err != nil {
+		return err
 	}
-	out["cases"] = cases
-	measureIdle(rt.Ctx, opts, cid, peak, out)
-	changeS, _ := s3Change(rt, runDir, st, keys, opts)
-	out["s3_change_s"] = changeS
-	loadEnd, _ := readLoadAvg(opts.ProcRoot)
-	out["load_end"] = loadEnd
+	cases, peak, err := measureCompareCases(rt, runDir, kind, keys, st.getID("vk"), cid, opts)
+	if err != nil {
+		return err
+	}
+	out.Cases = cases
+	if err = measureIdle(rt.Ctx, opts, cid, peak, &out); err != nil {
+		return err
+	}
+	changeS, err := s3Change(rt, runDir, st, keys, opts)
+	if err != nil {
+		return err
+	}
+	out.S3ChangeS = &nullableFloat{val: changeS}
+	out.LoadEnd = optionalLoadAvg(opts.ProcRoot)
 	return finishRelay(rt, runDir, kind, out)
 }
 
@@ -641,11 +739,13 @@ func writeRelayConfig(runDir string, st runState, kind, binary string) error {
 		}
 		boot += string(extra)
 	}
-	return runSeq(
-		func() error { return writeFileString(filepath.Join(cfgDir, "bootstrap.yaml"), boot) },
-		func() error { return copyFile(filepath.Join(runDir, "cred"), filepath.Join(cfgDir, "cred"), 0o600) },
-		func() error { return copyFile(binary, filepath.Join(cfgDir, "relay"), 0o755) },
-	)
+	if err := writeFileString(filepath.Join(cfgDir, "bootstrap.yaml"), boot); err != nil {
+		return err
+	}
+	if err := runtime.CopyFile(filepath.Join(runDir, "cred"), filepath.Join(cfgDir, "cred"), 0o600); err != nil {
+		return err
+	}
+	return runtime.CopyFile(binary, filepath.Join(cfgDir, "relay"), 0o755)
 }
 
 func startRelayContainer(ctx context.Context, runDir, kind string, opts Options) (string, error) {
@@ -673,13 +773,27 @@ func saveRelayLogs(ctx context.Context, runDir, kind, cid string, opts Options) 
 	_ = writeFileString(filepath.Join(runDir, kind+".log"), tailBytes(stderr, 4000)+tailBytes(stdout, 4000))
 }
 
+func formatCodeMap(codes map[string]int) string {
+	obj := &orderedObj{vals: make(map[string]any, len(codes))}
+	keys := make([]string, 0, len(codes))
+	for k := range codes {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		obj.keys = append(obj.keys, k)
+		obj.vals[k] = codes[k]
+	}
+	return pyRepr(obj)
+}
+
 func measureCompareCases(
 	rt *runtime.Runtime,
 	runDir, kind string,
 	keys []string,
 	vkID, cid string,
 	opts Options,
-) (map[string]any, float64, error) {
+) (*orderedMap, float64, error) {
 	base := "http://" + opts.APIAddr + "/ofrep/v1/evaluate"
 	plain, err := readJSONLLines(filepath.Join(runDir, "body-plain.jsonl"))
 	if err != nil {
@@ -704,22 +818,21 @@ func measureCompareCases(
 		{name: "d_bulk_20", url: base + "/flags", rows: seg, plan: "d"},
 		{name: "e_bulk_304", url: base + "/flags", rows: seg, plan: "e", etag: true, count: 200},
 	}
-	results := make(map[string]any, len(specs))
+	results := &orderedMap{entries: make([]orderedEntry, 0, len(specs))}
 	peak := 0.0
 	for _, spec := range specs {
 		planPath, pErr := writePlan(rt.Ctx, runDir, kind, keys, spec.plan, spec.rows, opts, spec.etag, spec.count)
 		if pErr != nil {
 			return nil, peak, pErr
 		}
-		var res map[string]any
+		var res caseReport
 		res, peak, err = measureSingleCompareCase(rt, spec.url, planPath, vkID, cid, peak, opts)
 		if err != nil {
 			return nil, peak, err
 		}
-		results[spec.name] = res
-		rps, _ := asFloat(res["rps"])
-		_, _ = fmt.Fprintf(rt.Stdout, "%s %s %.0f rps %v %v\n",
-			kind, spec.name, math.RoundToEven(rps), res["codes"], res["errors"])
+		results.entries = append(results.entries, orderedEntry{key: spec.name, val: res})
+		_, _ = fmt.Fprintf(rt.Stdout, "%s %s %.0f rps %s {}\n",
+			kind, spec.name, math.RoundToEven(float64(res.RPS)), formatCodeMap(res.Codes))
 	}
 	return results, peak, nil
 }
@@ -729,11 +842,27 @@ func measureSingleCompareCase(
 	targetURL, planPath, vkID, cid string,
 	peak float64,
 	opts Options,
-) (map[string]any, float64, error) {
-	_, _, _ = runCapture(rt.Ctx, opts.Loadgen,
-		[]string{targetURL, planPath, strconv.Itoa(opts.Conc), "0", strconv.Itoa(opts.WarmSeconds)}, nil, nil)
-	before, _ := valkeyCalls(rt.Ctx, opts, vkID)
-	la0, _ := readLoadAvg(opts.ProcRoot)
+) (caseReport, float64, error) {
+	if _, se, wErr := runCapture(
+		rt.Ctx,
+		opts.Loadgen,
+		[]string{
+			targetURL,
+			planPath,
+			strconv.Itoa(opts.Conc),
+			"0",
+			strconv.Itoa(opts.WarmSeconds),
+		},
+		nil,
+		nil,
+	); wErr != nil {
+		return caseReport{}, peak, fmt.Errorf("warm-up loadgen failed: %w: %s", wErr, strings.TrimSpace(se))
+	}
+	before, _, err := valkeyCalls(rt.Ctx, opts, vkID)
+	if err != nil {
+		return caseReport{}, peak, err
+	}
+	la0 := optionalLoadAvg(opts.ProcRoot)
 
 	cmd := proc.Command(rt.Ctx, opts.Loadgen,
 		targetURL, planPath, strconv.Itoa(opts.Conc), "0", strconv.Itoa(opts.RunSeconds))
@@ -764,77 +893,107 @@ loop:
 		}
 	}
 	if runErr != nil {
-		return nil, peak, fmt.Errorf("loadgen failed: %w", runErr)
+		return caseReport{}, peak, fmt.Errorf("loadgen failed: %w", runErr)
 	}
-	var res map[string]any
-	if err := json.Unmarshal([]byte(stdout.String()), &res); err != nil {
-		return nil, peak, fmt.Errorf("parse loadgen output: %w", err)
+	var decoded struct {
+		Requests int            `json:"requests"`
+		RPS      float64        `json:"rps"`
+		P50Ms    float64        `json:"p50_ms"`
+		P99Ms    float64        `json:"p99_ms"`
+		Codes    map[string]int `json:"codes"`
 	}
-	res["errors"] = map[string]any{}
-	after, _ := valkeyCalls(rt.Ctx, opts, vkID)
-	delta := make(map[string]int64)
-	for k, v := range after {
-		if v != before[k] {
-			delta[k] = v - before[k]
+	if err = json.Unmarshal([]byte(stdout.String()), &decoded); err != nil {
+		return caseReport{}, peak, fmt.Errorf("parse loadgen output: %w", err)
+	}
+	after, afterOrder, err := valkeyCalls(rt.Ctx, opts, vkID)
+	if err != nil {
+		return caseReport{}, peak, err
+	}
+	delta := orderedMap{entries: make([]orderedEntry, 0, len(afterOrder))}
+	for _, k := range afterOrder {
+		if after[k] != before[k] {
+			delta.entries = append(delta.entries, orderedEntry{key: k, val: after[k] - before[k]})
 		}
 	}
-	res["valkey_calls"] = delta
-	la1, _ := readLoadAvg(opts.ProcRoot)
-	res["load_before"] = la0
-	res["load_after"] = la1
-	return res, peak, nil
+	return caseReport{
+		Requests:    decoded.Requests,
+		RPS:         pyFloat(decoded.RPS),
+		P50Ms:       pyFloat(decoded.P50Ms),
+		P99Ms:       pyFloat(decoded.P99Ms),
+		Codes:       decoded.Codes,
+		Errors:      map[string]any{},
+		ValkeyCalls: delta,
+		LoadBefore:  la0,
+		LoadAfter:   optionalLoadAvg(opts.ProcRoot),
+	}, peak, nil
 }
 
-func measureIdle(ctx context.Context, opts Options, cid string, peak float64, out map[string]any) {
-	_, _, _ = dockerStats(ctx, opts, cid)
-	if opts.IdleWait > 0 {
-		timer := time.NewTimer(opts.IdleWait)
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-		}
+func measureIdle(ctx context.Context, opts Options, cid string, peak float64, out *relayReport) error {
+	if _, _, err := dockerStats(ctx, opts, cid); err != nil {
+		return err
+	}
+	if err := sleepCtx(ctx, opts.IdleWait); err != nil {
+		return err
 	}
 	mem, cpu, err := dockerStats(ctx, opts, cid)
-	if err == nil {
-		if mem > peak {
-			peak = mem
-		}
-		out["idle_after_load_mib"] = mem
-		out["idle_after_load_cpu_pct"] = cpu
-		out["peak_mib"] = peak
+	if err != nil {
+		return err
 	}
-	oom, _, _ := runCapture(ctx, opts.Docker,
+	if mem > peak {
+		peak = mem
+	}
+	oom, stderr, err := runCapture(ctx, opts.Docker,
 		[]string{"inspect", "-f", "{{.State.OOMKilled}}", cid}, nil, nil)
-	out["oom"] = strings.TrimSpace(oom)
+	if err != nil {
+		return fmt.Errorf("docker inspect OOMKilled: %w: %s", err, strings.TrimSpace(stderr))
+	}
+	out.IdleAfterLoadMiB = pyFloatPtr(mem)
+	out.IdleAfterLoadCPUPct = pyFloatPtr(cpu)
+	out.PeakMiB = pyFloatPtr(peak)
+	out.OOM = strings.TrimSpace(oom)
+	return nil
 }
 
-func s3Change(rt *runtime.Runtime, runDir string, st runState, keys []string, opts Options) (any, error) {
-	var g errGuard
-	cred := guardVal(&g, func() (string, error) { return readCred(runDir) })
+func s3Change(
+	rt *runtime.Runtime,
+	runDir string,
+	st runState,
+	keys []string,
+	opts Options,
+) (val *pyFloat, retErr error) {
+	if err := requireMinKeys(keys, 6, "s3Change"); err != nil {
+		return nil, err
+	}
+	cred, err := readCred(runDir)
+	if err != nil {
+		return nil, err
+	}
 	env := awsEnv(cred)
 	n := setName(5)
 	flagPath := filepath.Join(runDir, "data/flags", "f"+n+".yaml")
-	textBytes := guardVal(&g, func() ([]byte, error) { return os.ReadFile(flagPath) })
+	textBytes, err := os.ReadFile(flagPath)
+	if err != nil {
+		return nil, err
+	}
 	old := "flag-00:\n  variations: {enabled: true, disabled: false}\n  defaultRule: {name: default, variation: enabled}"
 	next := "flag-00:\n  variations: {enabled: true, disabled: false}\n  defaultRule: {name: default, variation: disabled}"
 	tmp := filepath.Join(runDir, "changed.yaml")
-	g.run(func() error { return writeFileString(tmp, strings.Replace(string(textBytes), old, next, 1)) })
-	g.run(func() error {
-		if _, se, rErr := runCapture(rt.Ctx, opts.AWS,
-			[]string{"--endpoint-url", st.Endpoint, "s3", "cp", tmp,
-				fmt.Sprintf("s3://%s/flags/f%s.yaml", defaultBucket, n), "--only-show-errors"}, env, nil); rErr != nil {
-			return fmt.Errorf("aws s3 cp changed: %w: %s", rErr, strings.TrimSpace(se))
-		}
-		return nil
-	})
-	if g.err != nil {
-		return nil, g.err
+	if err := writeFileString(tmp, strings.Replace(string(textBytes), old, next, 1)); err != nil {
+		return nil, err
+	}
+	if _, se, rErr := runCapture(rt.Ctx, opts.AWS,
+		[]string{"--endpoint-url", st.Endpoint, "s3", "cp", tmp,
+			fmt.Sprintf("s3://%s/flags/f%s.yaml", defaultBucket, n), "--only-show-errors"}, env, nil); rErr != nil {
+		return nil, fmt.Errorf("aws s3 cp changed: %w: %s", rErr, strings.TrimSpace(se))
 	}
 	defer func() {
-		_, _, _ = runCapture(context.Background(), opts.AWS,
+		cleanCtx, cancel := cleanupContext(rt.Ctx)
+		defer cancel()
+		if _, se, rErr := runCapture(cleanCtx, opts.AWS,
 			[]string{"--endpoint-url", st.Endpoint, "s3", "cp", flagPath,
-				fmt.Sprintf("s3://%s/flags/f%s.yaml", defaultBucket, n), "--only-show-errors"}, env, nil)
+				fmt.Sprintf("s3://%s/flags/f%s.yaml", defaultBucket, n), "--only-show-errors"}, env, nil); rErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("aws s3 cp restore: %w: %s", rErr, strings.TrimSpace(se)))
+		}
 	}()
 
 	t0 := time.Now()
@@ -848,25 +1007,19 @@ func s3Change(rt *runtime.Runtime, runDir string, st runState, keys []string, op
 		if hErr == nil && resp.status == http.StatusOK {
 			var body map[string]any
 			if json.Unmarshal(resp.body, &body) == nil {
-				if val, ok := body["value"].(bool); ok && !val {
-					return time.Since(t0).Seconds(), nil
+				if v, ok := body["value"].(bool); ok && !v {
+					return pyFloatPtr(time.Since(t0).Seconds()), nil
 				}
 			}
 		}
-		if opts.S3Poll > 0 {
-			timer := time.NewTimer(opts.S3Poll)
-			select {
-			case <-timer.C:
-			case <-rt.Ctx.Done():
-				timer.Stop()
-				return nil, rt.Ctx.Err()
-			}
+		if err := sleepCtx(rt.Ctx, opts.S3Poll); err != nil {
+			return nil, err
 		}
 	}
 	return nil, nil
 }
 
-func finishRelay(rt *runtime.Runtime, runDir, kind string, out map[string]any) error {
+func finishRelay(rt *runtime.Runtime, runDir, kind string, out relayReport) error {
 	data, err := json.MarshalIndent(out, "", " ")
 	if err != nil {
 		return err
@@ -911,30 +1064,34 @@ func readEqualityFile(path string) ([]*orderedObj, error) {
 }
 
 func runCompareReport(rt *runtime.Runtime, runDir string, opts Options) error {
-	var g errGuard
-	goObj := guardVal(&g, func() (*orderedObj, error) { return readOrderedFile(filepath.Join(runDir, "go.json")) })
-	rsObj := guardVal(&g, func() (*orderedObj, error) { return readOrderedFile(filepath.Join(runDir, "rust.json")) })
-	ge := guardVal(
-		&g,
-		func() ([]*orderedObj, error) { return readEqualityFile(filepath.Join(runDir, "go.equality.json")) },
-	)
-	re := guardVal(&g, func() ([]*orderedObj, error) {
-		return readEqualityFile(filepath.Join(runDir, "rust.equality.json"))
-	})
-	if g.err != nil {
-		return g.err
+	goObj, err := readOrderedFile(filepath.Join(runDir, "go.json"))
+	if err != nil {
+		return err
+	}
+	rsObj, err := readOrderedFile(filepath.Join(runDir, "rust.json"))
+	if err != nil {
+		return err
+	}
+	ge, err := readEqualityFile(filepath.Join(runDir, "go.equality.json"))
+	if err != nil {
+		return err
+	}
+	re, err := readEqualityFile(filepath.Join(runDir, "rust.equality.json"))
+	if err != nil {
+		return err
 	}
 
 	sameStatus, sameJSON, sameRaw, sameHdr, diffs := compareEqualities(ge, re)
-	lines := buildReportLines(opts, len(ge), sameStatus, sameJSON, sameRaw, sameHdr, diffs, goObj, rsObj)
+	lines, err := buildReportLines(opts, len(ge), sameStatus, sameJSON, sameRaw, sameHdr, diffs, goObj, rsObj)
+	if err != nil {
+		return err
+	}
 	text := strings.Join(lines, "\n") + "\n"
-	return runSeq(
-		func() error { return writeFileString(filepath.Join(runDir, "result.md"), text) },
-		func() error {
-			_, err := fmt.Fprint(rt.Stdout, text)
-			return err
-		},
-	)
+	if err = writeFileString(filepath.Join(runDir, "result.md"), text); err != nil {
+		return err
+	}
+	_, err = fmt.Fprint(rt.Stdout, text)
+	return err
 }
 
 type reportDiff struct {
@@ -1011,7 +1168,26 @@ func buildReportLines(
 	total, sameStatus, sameJSON, sameRaw, sameHdr int,
 	diffs []reportDiff,
 	goObj, rsObj *orderedObj,
-) []string {
+) ([]string, error) {
+	goCases := goObj.getObj("cases")
+	rsCases := rsObj.getObj("cases")
+	if goCases == nil {
+		goCases = &orderedObj{}
+	}
+	if rsCases == nil {
+		rsCases = &orderedObj{}
+	}
+	for _, c := range goCases.keys {
+		if goCases.getObj(c) == nil {
+			return nil, fmt.Errorf("go.json case %q is missing or not an object", c)
+		}
+		if rsCases.getObj(c) == nil {
+			if msg := rsObj.getString("error"); msg != "" {
+				return nil, fmt.Errorf("rust.json missing case %q (error: %s)", c, msg)
+			}
+			return nil, fmt.Errorf("rust.json missing case %q", c)
+		}
+	}
 	lines := []string{
 		fmt.Sprintf(
 			"# semaffore (Rust) vs semaphore (Go), HTTP-only OFREP, pod limits %s CPU / %s\n",
@@ -1040,18 +1216,13 @@ func buildReportLines(
 			"rps ratio (R/G) | p99 ratio (R/G) | Go codes/errors | Rust codes/errors |",
 		"|---|---|---|---|---|---|---|---|---|---|---|",
 	)
-	goCases := goObj.getObj("cases")
-	rsCases := rsObj.getObj("cases")
-	if goCases == nil {
-		goCases = &orderedObj{}
-	}
-	if rsCases == nil {
-		rsCases = &orderedObj{}
-	}
 	for _, c := range goCases.keys {
 		g := goCases.getObj(c)
 		r := rsCases.getObj(c)
 		gRPS := g.getFloat("rps")
+		if gRPS <= 0 {
+			return nil, fmt.Errorf("go.json case %q has non-positive rps %v", c, g.get("rps"))
+		}
 		gP50 := g.getFloat("p50_ms")
 		gP99 := g.getFloat("p99_ms")
 		rRPS := r.getFloat("rps")
@@ -1110,5 +1281,5 @@ func buildReportLines(
 		lines,
 		"Usage export, tracing and metrics are off on Go and absent in semaffore. One run, no tuning.",
 	)
-	return lines
+	return lines, nil
 }

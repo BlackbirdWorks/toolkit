@@ -11,10 +11,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -70,6 +72,14 @@ func writeTrainPlan(
 	withETag bool,
 	opts Options,
 ) (string, error) {
+	if which == "keyed" {
+		if err := requireMinKeys(keys, 1, "writeTrainPlan"); err != nil {
+			return "", err
+		}
+	}
+	if len(rows) == 0 {
+		return "", errors.New("writeTrainPlan: no context rows")
+	}
 	path := filepath.Join(runDir, "plan.jsonl")
 	wrongKey := strings.Join([]string{"no", "such", "key"}, "-")
 	limit := len(rows)
@@ -77,7 +87,6 @@ func writeTrainPlan(
 		limit = 200
 	}
 	items := make([]any, 0, limit)
-	var g errGuard
 	for i := range limit {
 		var key string
 		switch which {
@@ -89,19 +98,22 @@ func writeTrainPlan(
 			key = wrongKey
 		}
 		bodyObj := rows[i%len(rows)]
-		bodyBytes := guardVal(&g, func() ([]byte, error) { return json.Marshal(bodyObj) })
+		bodyBytes, err := json.Marshal(bodyObj)
+		if err != nil {
+			return "", err
+		}
 		item := map[string]any{"key": key, "body": string(bodyBytes)}
 		if withETag {
-			resp := guardVal(&g, func() (httpResponse, error) {
-				return httpDoJSON(ctx, opts.APIAddr, http.MethodPost, "/ofrep/v1/evaluate/flags", key, bodyObj, nil)
-			})
+			resp, hErr := httpDoJSON(ctx, opts.APIAddr, http.MethodPost, "/ofrep/v1/evaluate/flags", key, bodyObj, nil)
+			if hErr != nil {
+				return "", hErr
+			}
 			item["etag"] = resp.headers["etag"]
 		}
 		items = append(items, item)
 	}
-	g.run(func() error { return writeJSONL(path, items) })
-	if g.err != nil {
-		return "", g.err
+	if err := writeJSONL(path, items); err != nil {
+		return "", err
 	}
 	return path, nil
 }
@@ -125,32 +137,28 @@ func tailLog(stderr io.Writer, path string) {
 }
 
 func driveTrain(rt *runtime.Runtime, runDir, loadgen string, opts Options) error {
-	var g errGuard
-	keys := guardVal(&g, func() ([]string, error) { return readKeys(runDir) })
+	keys, err := readKeys(runDir)
+	if err != nil {
+		return err
+	}
 	contexts := make(map[string][]map[string]any, 2)
 	for _, kind := range []string{"plain", "segment"} {
-		contexts[kind] = guardVal(&g, func() ([]map[string]any, error) {
-			return readJSONLLines(filepath.Join(runDir, "body-"+kind+".jsonl"))
-		})
-	}
-	if g.err != nil {
-		return g.err
+		rows, rErr := readJSONLLines(filepath.Join(runDir, "body-"+kind+".jsonl"))
+		if rErr != nil {
+			return rErr
+		}
+		contexts[kind] = rows
 	}
 	for _, row := range trainMix() {
-		plan := guardVal(&g, func() (string, error) {
-			return writeTrainPlan(rt.Ctx, runDir, keys, row.which, contexts[row.rows], row.withETag, opts)
-		})
+		plan, pErr := writeTrainPlan(rt.Ctx, runDir, keys, row.which, contexts[row.rows], row.withETag, opts)
+		if pErr != nil {
+			return pErr
+		}
 		targetURL := fmt.Sprintf("http://%s/ofrep/v1/evaluate%s", opts.APIAddr, row.path)
-		out := guardVal(&g, func() (string, error) {
-			so, se, lErr := runCapture(rt.Ctx, loadgen,
-				[]string{targetURL, plan, strconv.Itoa(opts.Conc), "0", "300", strconv.Itoa(row.count)}, nil, nil)
-			if lErr != nil {
-				return "", fmt.Errorf("%s: loadgen failed: %w: %s", row.label, lErr, strings.TrimSpace(se))
-			}
-			return so, nil
-		})
-		if g.err != nil {
-			return g.err
+		out, se, lErr := runCapture(rt.Ctx, loadgen,
+			[]string{targetURL, plan, strconv.Itoa(opts.Conc), "0", "300", strconv.Itoa(row.count)}, nil, nil)
+		if lErr != nil {
+			return fmt.Errorf("%s: loadgen failed: %w: %s", row.label, lErr, strings.TrimSpace(se))
 		}
 		var decoded struct {
 			Codes map[string]int `json:"codes"`
@@ -164,7 +172,7 @@ func driveTrain(rt *runtime.Runtime, runDir, loadgen string, opts Options) error
 		wantKey := strconv.Itoa(row.status)
 		if len(decoded.Codes) != 1 || decoded.Codes[wantKey] != row.count {
 			return fmt.Errorf("%s: want %d answers %d, got %s",
-				row.label, row.count, row.status, formatIntMap(decoded.Codes))
+				row.label, row.count, row.status, formatCodeMap(decoded.Codes))
 		}
 		if _, err := fmt.Fprintf(rt.Stdout, "%s: %d x %d, %.0f req/s, p50 %.2f ms, p99 %.2f ms\n",
 			row.label, row.count, row.status, math.RoundToEven(decoded.RPS), decoded.P50, decoded.P99); err != nil {
@@ -174,41 +182,55 @@ func driveTrain(rt *runtime.Runtime, runDir, loadgen string, opts Options) error
 	return nil
 }
 
-func formatIntMap(m map[string]int) string {
-	obj := &orderedObj{vals: make(map[string]any, len(m))}
-	for k, v := range m {
-		obj.keys = append(obj.keys, k)
-		obj.vals[k] = v
+func runTrain(rt *runtime.Runtime, runDir, binary, loadgen string, opts Options) (retErr error) {
+	if goruntime.GOOS == "windows" {
+		return errors.New("bench train requires Unix SIGTERM for graceful relay shutdown and profile flushing")
 	}
-	return pyRepr(obj)
-}
-
-func runTrain(rt *runtime.Runtime, runDir, binary, loadgen string, opts Options) error {
-	var g errGuard
-	g.run(func() error { return runCompareGen(rt, runDir, opts) })
-	g.run(func() error { return addPublicSet(runDir) })
-	g.run(func() error { return runCompareUp(rt, runDir, opts) })
-	if g.err != nil {
-		return g.err
+	if err := runCompareGen(rt, runDir, opts); err != nil {
+		return err
+	}
+	if err := addPublicSet(runDir); err != nil {
+		return err
 	}
 	defer func() {
-		_ = runCompareDown(rt, runDir, opts)
+		if downErr := runCompareDown(rt, runDir, opts); downErr != nil {
+			retErr = errors.Join(retErr, downErr)
+		}
 	}()
+	if err := runCompareUp(rt, runDir, opts); err != nil {
+		return err
+	}
 
-	cfgDir := guardVal(&g, func() (string, error) { return filepath.Abs(filepath.Join(runDir, "cfg")) })
-	g.run(func() error { return copyFile(filepath.Join(runDir, "cred"), filepath.Join(cfgDir, "cred"), 0o600) })
-	st := guardVal(&g, func() (runState, error) { return loadState(runDir) })
-	tmpl := guardVal(&g, func() ([]byte, error) { return os.ReadFile(filepath.Join(runDir, "bootstrap.tmpl.yaml")) })
+	cfgDir, err := filepath.Abs(filepath.Join(runDir, "cfg"))
+	if err != nil {
+		return err
+	}
+	if err = runtime.CopyFile(filepath.Join(runDir, "cred"), filepath.Join(cfgDir, "cred"), 0o600); err != nil {
+		return err
+	}
+	st, err := loadState(runDir)
+	if err != nil {
+		return err
+	}
+	tmpl, err := os.ReadFile(filepath.Join(runDir, "bootstrap.tmpl.yaml"))
+	if err != nil {
+		return err
+	}
 	boot := strings.ReplaceAll(string(tmpl), "ENDPOINT", st.Endpoint)
 	boot = strings.ReplaceAll(boot, "/cfg/", cfgDir+"/")
-	g.run(func() error { return writeFileString(filepath.Join(cfgDir, "bootstrap.yaml"), boot) })
-	absBin := guardVal(&g, func() (string, error) { return filepath.Abs(binary) })
-	logPath := filepath.Join(runDir, "relay.log")
-	logFile := guardVal(&g, func() (*os.File, error) { return os.Create(logPath) })
-	if g.err != nil {
-		return g.err
+	if err = writeFileString(filepath.Join(cfgDir, "bootstrap.yaml"), boot); err != nil {
+		return err
 	}
-	cmd := exec.CommandContext(rt.Ctx, absBin)
+	absBin, err := filepath.Abs(binary)
+	if err != nil {
+		return err
+	}
+	logPath := filepath.Join(runDir, "relay.log")
+	logFile, err := os.Create(logPath)
+	if err != nil {
+		return err
+	}
+	cmd := proc.Command(rt.Ctx, absBin)
 	cmd.Env = envList("SEMAPHORE_CONFIG=" + filepath.Join(cfgDir, "bootstrap.yaml"))
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile
