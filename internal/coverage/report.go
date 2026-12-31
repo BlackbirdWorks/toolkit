@@ -393,16 +393,16 @@ func collectFileStats(
 			return
 		}
 		blocks := blocksByFile[rel]
-		fs := &fileStat{hits: make(map[int]int64, min(len(code), max(1, len(blocks)*4)))}
+		fs := &fileStat{hits: make(map[int]int64, min(len(code.dense), max(1, len(blocks)*4)))}
 		for _, bc := range blocks {
 			fs.stmtsTotal += bc.blk.NumStmts
 			if bc.count > 0 {
 				fs.stmtsCovered += bc.blk.NumStmts
 			}
-			end := min(bc.blk.EndLine, len(code)-1)
+			end := min(bc.blk.EndLine, code.last)
 			start := max(1, bc.blk.StartLine)
 			for ln := start; ln <= end; ln++ {
-				if code[ln] {
+				if code.has(ln) {
 					fs.hits[ln] += bc.count
 				}
 			}
