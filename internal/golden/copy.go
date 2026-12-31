@@ -527,8 +527,6 @@ func loadCopyConfig(cfgPath string) (copyConfig, error) {
 		rep.replaceBytes = []byte(rep.Replace)
 	}
 
-	// Reserve the manifest path first so no copied file can collide with it.
-	seenOut := map[string]bool{cfg.Manifest: true}
 	for i := range cfg.Files {
 		f := &cfg.Files[i]
 		if f.From == "" || !isSafeLocalPath(f.From) {
@@ -542,21 +540,41 @@ func loadCopyConfig(cfgPath string) (copyConfig, error) {
 			return cfg, fmt.Errorf("%s: file %d to %q must be a local relative path", cfgPath, i+1, f.To)
 		}
 		f.To = path.Clean(filepath.ToSlash(f.To))
-		fullOut := path.Clean(path.Join(cfg.TargetDir, f.To))
-		if seenOut[fullOut] {
-			return cfg, fmt.Errorf("%s: duplicate destination path %q", cfgPath, fullOut)
+	}
+	if err := checkDestinations(cfg); err != nil {
+		return cfg, fmt.Errorf("%s: %w", cfgPath, err)
+	}
+	return cfg, nil
+}
+
+// checkDestinations rejects destinations, the manifest included, that cannot all be written. Case is
+// ignored: a config must work on a file system that does not tell two cases apart.
+func checkDestinations(cfg copyConfig) error {
+	fold := func(p string) string { return strings.ToLower(strings.ToUpper(p)) }
+	outs := make([]string, 0, len(cfg.Files)+1)
+	// The manifest path is reserved first so that no copied file can collide with it.
+	seen := map[string]string{fold(cfg.Manifest): cfg.Manifest}
+	for _, f := range cfg.Files {
+		out := path.Join(cfg.TargetDir, f.To)
+		if other, ok := seen[fold(out)]; ok {
+			if other == out {
+				return fmt.Errorf("duplicate destination path %q", out)
+			}
+			return fmt.Errorf("destination paths %q and %q differ only by case", other, out)
 		}
-		seenOut[fullOut] = true
+		seen[fold(out)] = out
+		outs = append(outs, out)
 	}
 	// A destination inside another cannot be written: one would have to be both a file and a folder.
-	for out := range seenOut {
-		for dir := path.Dir(out); dir != "."; dir = path.Dir(dir) {
-			if seenOut[dir] {
-				return cfg, fmt.Errorf("%s: a destination path is inside destination path %q", cfgPath, dir)
+	// The config order decides which pair is reported.
+	for _, out := range append(outs, cfg.Manifest) {
+		for dir := path.Dir(fold(out)); dir != "."; dir = path.Dir(dir) {
+			if outer, ok := seen[dir]; ok {
+				return fmt.Errorf("destination path %q is inside destination path %q", out, outer)
 			}
 		}
 	}
-	return cfg, nil
+	return nil
 }
 
 func isSafeLocalPath(raw string) bool {

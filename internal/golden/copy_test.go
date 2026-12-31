@@ -796,7 +796,33 @@ func TestGoldenCopy(t *testing.T) {
 			{
 				name:    "destination inside another destination",
 				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: a\n  - from: b\n    to: a/b\n",
-				wantErr: `inside destination path "d/a"`,
+				wantErr: `destination path "d/a/b" is inside destination path "d/a"`,
+			},
+			{
+				name: "the first nested destination in config order is named",
+				yaml: "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n" +
+					"  - from: z/1\n  - from: a\n  - from: z\n  - from: b\n    to: a/2\n",
+				wantErr: `destination path "d/z/1" is inside destination path "d/z"`,
+			},
+			{
+				name:    "manifest inside a destination",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: d/a/m.json\nfiles:\n  - from: a\n",
+				wantErr: `destination path "d/a/m.json" is inside destination path "d/a"`,
+			},
+			{
+				name:    "destinations that differ only by case",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: a\n  - from: A\n",
+				wantErr: `destination paths "d/a" and "d/A" differ only by case`,
+			},
+			{
+				name:    "manifest and destination that differ only by case",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: d/source.json\nfiles:\n  - from: SOURCE.json\n",
+				wantErr: `destination paths "d/source.json" and "d/SOURCE.json" differ only by case`,
+			},
+			{
+				name:    "nested destinations that differ by case",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: a\n  - from: b\n    to: A/b\n",
+				wantErr: `destination path "d/A/b" is inside destination path "d/a"`,
 			},
 			{
 				name:    "escaping file from",
