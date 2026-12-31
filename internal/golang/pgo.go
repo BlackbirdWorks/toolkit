@@ -152,7 +152,7 @@ type OverlapCmd struct {
 	TopN       int    `arg:"" optional:"" default:"30" help:"Number of top flat functions to compare."`
 	GoCmd      string `default:"go" env:"GOCMD" help:"Go executable to invoke." name:"go-cmd"`
 	JSON       bool   `help:"Write overlap report as JSON." name:"json"`
-	Sequential bool   `help:"Run pprof inspections sequentially instead of concurrently." name:"sequential"`
+	Sequential bool   `kong:"-"` // Not a flag: the benchmark's one-at-a-time arm sets it.
 }
 
 type overlapReport struct {

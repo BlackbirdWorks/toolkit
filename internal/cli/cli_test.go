@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/pprof"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -396,6 +397,19 @@ func TestSplitAndExpandArgs(t *testing.T) {
 		same := cli.ResolveArgv0("toolkit", []string{"ci-ok"})
 		assert.Equal(t, []string{"ci-ok"}, same)
 	})
+}
+
+// The one-at-a-time mode of pgo overlap exists for its benchmark and is not part of the command line.
+func TestCLIGoPGOOverlapHasNoSequentialFlag(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	code := cli.Main(t.Context(), []string{"go", "pgo", "overlap", "a.pgo", "b.pgo", "--sequential"},
+		strings.NewReader(""), &stdout, &stderr,
+		func(string) (string, bool) { return "", false }, cli.BuildInfo{Version: "test"})
+
+	assert.Equal(t, runtime.ExitUsage, code)
+	assert.Contains(t, stderr.String(), "unknown flag --sequential")
 }
 
 func TestCLIGoPGOValidateDefaults(t *testing.T) {
