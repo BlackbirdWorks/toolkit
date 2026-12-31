@@ -16,6 +16,7 @@ type Cmd struct {
 	Manifest ManifestCmd `cmd:"" help:"Check the golden fixture manifest against the tracked files."`
 	Drift    DriftCmd    `cmd:"" help:"Run the recorders and report the fixtures that differ."`
 	Refresh  RefreshCmd  `cmd:"" help:"Run the recorders and write the fixtures that differ."`
+	Copy     CopyCmd     `cmd:"" help:"Copy shared files from a pinned git checkout, apply replacements, and write or check a SHA-256 manifest."`
 }
 
 // ManifestCmd checks a manifest of golden fixtures.

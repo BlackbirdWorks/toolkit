@@ -2,12 +2,17 @@ package cli_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime/pprof"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/blackbirdworks/toolkit/internal/cli"
 	"github.com/blackbirdworks/toolkit/internal/gha"
@@ -131,9 +136,14 @@ func TestCLI(t *testing.T) {
 			wantStdoutAll: []string{"build: success\n"},
 		},
 		{
-			name:          "dispatches dependabot safe subcommand",
-			ctx:           context.Background(),
-			args:          []string{"dependabot", "safe", "--dependencies-json", `[{"updateType":"version-update:semver-patch"}]`},
+			name: "dispatches dependabot safe subcommand",
+			ctx:  context.Background(),
+			args: []string{
+				"dependabot",
+				"safe",
+				"--dependencies-json",
+				`[{"updateType":"version-update:semver-patch"}]`,
+			},
 			lookupEnv:     noEnv,
 			build:         fullBuild,
 			wantCode:      runtime.ExitOK,
@@ -175,9 +185,21 @@ func TestCLI(t *testing.T) {
 			wantStderrAll: []string{"toolkit:"},
 		},
 		{
-			name:          "dispatches retry with double-dash separator and command flags",
-			ctx:           context.Background(),
-			args:          []string{"retry", "--attempts", "1", "--pause", "1ms", "--backoff", "linear", "--", "sh", "-c", "echo retry-ok"},
+			name: "dispatches retry with double-dash separator and command flags",
+			ctx:  context.Background(),
+			args: []string{
+				"retry",
+				"--attempts",
+				"1",
+				"--pause",
+				"1ms",
+				"--backoff",
+				"linear",
+				"--",
+				"sh",
+				"-c",
+				"echo retry-ok",
+			},
 			lookupEnv:     noEnv,
 			build:         fullBuild,
 			wantCode:      runtime.ExitOK,
@@ -289,20 +311,29 @@ func TestSplitAndExpandArgs(t *testing.T) {
 			wantStderrAll []string
 		}{
 			{
-				name:          "run-args-shell preserves spaces in quoted argument",
-				args:          []string{"--run-args-shell", "retry --attempts 1 --pause 1ms -- sh -c \"echo hello world\""},
+				name: "run-args-shell preserves spaces in quoted argument",
+				args: []string{
+					"--run-args-shell",
+					"retry --attempts 1 --pause 1ms -- sh -c \"echo hello world\"",
+				},
 				wantCode:      runtime.ExitOK,
 				wantStdoutAll: []string{"hello world\n"},
 			},
 			{
-				name:          "run-args-json passes array arguments",
-				args:          []string{"--run-args-json", `["retry","--attempts","1","--pause","1ms","--","sh","-c","echo json ok"]`},
+				name: "run-args-json passes array arguments",
+				args: []string{
+					"--run-args-json",
+					`["retry","--attempts","1","--pause","1ms","--","sh","-c","echo json ok"]`,
+				},
 				wantCode:      runtime.ExitOK,
 				wantStdoutAll: []string{"json ok\n"},
 			},
 			{
-				name:          "run-args-lines passes one arg per line",
-				args:          []string{"--run-args-lines", "retry\n--attempts\n1\n--pause\n1ms\n--\nsh\n-c\necho line ok\n\n"},
+				name: "run-args-lines passes one arg per line",
+				args: []string{
+					"--run-args-lines",
+					"retry\n--attempts\n1\n--pause\n1ms\n--\nsh\n-c\necho line ok\n\n",
+				},
 				wantCode:      runtime.ExitOK,
 				wantStdoutAll: []string{"line ok\n"},
 			},
@@ -329,7 +360,15 @@ func TestSplitAndExpandArgs(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				var stdout, stderr bytes.Buffer
-				code := cli.Main(context.Background(), tc.args, nil, &stdout, &stderr, noEnv, cli.BuildInfo{Version: "test"})
+				code := cli.Main(
+					context.Background(),
+					tc.args,
+					nil,
+					&stdout,
+					&stderr,
+					noEnv,
+					cli.BuildInfo{Version: "test"},
+				)
 				assert.Equal(t, tc.wantCode, code)
 				for _, want := range tc.wantStdoutAll {
 					assert.Contains(t, stdout.String(), want)
@@ -343,11 +382,113 @@ func TestSplitAndExpandArgs(t *testing.T) {
 
 	t.Run("resolve argv0 maps toolkit-import-binary", func(t *testing.T) {
 		t.Parallel()
-		got := cli.ResolveArgv0("/usr/local/bin/toolkit-import-binary", []string{"zigbuild", "--target=x86_64-unknown-linux-gnu"})
-		assert.Equal(t, []string{"release", "import-binary", "--", "zigbuild", "--target=x86_64-unknown-linux-gnu"}, got)
+		got := cli.ResolveArgv0(
+			"/usr/local/bin/toolkit-import-binary",
+			[]string{"zigbuild", "--target=x86_64-unknown-linux-gnu"},
+		)
+		assert.Equal(
+			t,
+			[]string{"release", "import-binary", "--", "zigbuild", "--target=x86_64-unknown-linux-gnu"},
+			got,
+		)
 		auditable := cli.ResolveArgv0(`C:\bin\toolkit-cargo-auditable.exe`, []string{"zigbuild", "--release"})
 		assert.Equal(t, []string{"rust", "auditable", "--", "zigbuild", "--release"}, auditable)
 		same := cli.ResolveArgv0("toolkit", []string{"ci-ok"})
 		assert.Equal(t, []string{"ci-ok"}, same)
 	})
+}
+
+func TestCLIGoPGOValidateDefaults(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	var smallBuf bytes.Buffer
+	require.NoError(t, pprof.Lookup("threadcreate").WriteTo(&smallBuf, 0))
+	require.Greater(t, smallBuf.Len(), 0)
+	require.Less(t, smallBuf.Len(), 4096)
+
+	smallProf := filepath.Join(dir, "small.pgo")
+	require.NoError(t, os.WriteFile(smallProf, smallBuf.Bytes(), 0o600))
+
+	gr, err := gzip.NewReader(bytes.NewReader(smallBuf.Bytes()))
+	require.NoError(t, err)
+	raw, err := io.ReadAll(gr)
+	require.NoError(t, err)
+	require.NoError(t, gr.Close())
+
+	var normalBuf bytes.Buffer
+	gw, err := gzip.NewWriterLevel(&normalBuf, gzip.NoCompression)
+	require.NoError(t, err)
+	_, err = gw.Write(raw)
+	require.NoError(t, err)
+	// Append a valid protobuf string_table entry (field 6, wire type 2) to pad past 4096 bytes.
+	pad := append([]byte{0x32, 0x88, 0x27}, bytes.Repeat([]byte("a"), 5000)...)
+	_, err = gw.Write(pad)
+	require.NoError(t, err)
+	require.NoError(t, gw.Close())
+	require.GreaterOrEqual(t, normalBuf.Len(), 4096)
+	require.LessOrEqual(t, normalBuf.Len(), 2097152)
+
+	normalProf := filepath.Join(dir, "normal.pgo")
+	require.NoError(t, os.WriteFile(normalProf, normalBuf.Bytes(), 0o600))
+
+	bigProf := filepath.Join(dir, "big.pgo")
+	require.NoError(t, os.WriteFile(bigProf, bytes.Repeat([]byte("a"), 2097153), 0o600))
+
+	noEnv := func(string) (string, bool) { return "", false }
+	tests := []struct {
+		name       string
+		args       []string
+		wantCode   int
+		wantStdout string
+		wantStderr string
+	}{
+		{
+			name:       "default min rejects small profile",
+			args:       []string{"go", "pgo", "validate", smallProf},
+			wantCode:   runtime.ExitFailure,
+			wantStderr: "below minimum 4096",
+		},
+		{
+			name:       "min-bytes 0 accepts small profile",
+			args:       []string{"go", "pgo", "validate", "--min-bytes", "0", smallProf},
+			wantCode:   runtime.ExitOK,
+			wantStdout: "valid Go PGO profile:",
+		},
+		{
+			name:       "default max rejects oversized profile",
+			args:       []string{"go", "pgo", "validate", bigProf},
+			wantCode:   runtime.ExitFailure,
+			wantStderr: "above maximum 2097152",
+		},
+		{
+			name:       "default bounds accept 4KiB+ profile",
+			args:       []string{"go", "pgo", "validate", normalProf},
+			wantCode:   runtime.ExitOK,
+			wantStdout: "valid Go PGO profile:",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			code := cli.Main(
+				context.Background(),
+				tc.args,
+				nil,
+				&stdout,
+				&stderr,
+				noEnv,
+				cli.BuildInfo{Version: "test"},
+			)
+			assert.Equal(t, tc.wantCode, code, "stdout=%q stderr=%q", stdout.String(), stderr.String())
+			if tc.wantStdout != "" {
+				assert.Contains(t, stdout.String(), tc.wantStdout)
+			}
+			if tc.wantStderr != "" {
+				assert.Contains(t, stderr.String(), tc.wantStderr)
+			}
+		})
+	}
 }

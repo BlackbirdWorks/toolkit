@@ -12,13 +12,20 @@ func FuzzHasNonZeroSamples(f *testing.F) {
 	f.Add([]byte("Showing nodes accounting for 0, 0% of 0 total\n"))
 	f.Add([]byte("Showing nodes accounting for 0s, 0% of 0s total\n"))
 	f.Add([]byte("Showing nodes accounting for 0.00ms, 0% of 0.00ms total\n"))
+	f.Add([]byte("Showing nodes accounting for 1s, 100% of 1s total\nShowing nodes accounting for 0, 0% of 0 total\n"))
 	f.Add([]byte("no samples here\n"))
 	f.Add([]byte{})
 
 	f.Fuzz(func(t *testing.T, out []byte) {
 		got := hasNonZeroSamples(out)
-		if got && strings.Contains(string(out), "Showing nodes accounting for 0, ") {
-			t.Fatalf("expected zero samples to be rejected for %q", string(out))
+		for _, line := range strings.Split(string(out), "\n") {
+			if !strings.HasPrefix(line, "Showing nodes accounting for ") {
+				continue
+			}
+			if got && strings.HasPrefix(line, "Showing nodes accounting for 0, ") {
+				t.Fatalf("expected zero samples to be rejected for %q", string(out))
+			}
+			break
 		}
 	})
 }
