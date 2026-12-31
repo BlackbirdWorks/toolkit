@@ -228,7 +228,14 @@ func TestGoldenCopy(t *testing.T) {
 			}, "\n")+"\n")
 		}
 
-		code, stdout, stderr := runGoldenCopy("--config", cfg("ok.yaml", "nested/spec.yaml"), "--source", sub, "--root", dst)
+		code, stdout, stderr := runGoldenCopy(
+			"--config",
+			cfg("ok.yaml", "nested/spec.yaml"),
+			"--source",
+			sub,
+			"--root",
+			dst,
+		)
 		require.Equal(t, runtime.ExitOK, code, "stdout=%s stderr=%s", stdout, stderr)
 		assert.Contains(t, stdout, "manifest SOURCE.json ("+commit+")")
 		assert.FileExists(t, filepath.Join(dst, "copied/nested/spec.yaml"))
