@@ -2,9 +2,12 @@ package main_test
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -16,6 +19,66 @@ import (
 	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
+// childEnv makes the test binary run as the command of TestTerminal instead of the tests.
+const childEnv = "TOOLKIT_TEST_CHILD"
+
+// What that command does.
+const (
+	// reads one line and succeeds
+	reads = "reads"
+	// reports every interrupt until it reads a line. It fails then: it can end before toolkit has seen the
+	// keyboard's signal, so a success would not tell whether toolkit was interrupted
+	counting = "counting"
+	// reports every interrupt, ignores the terminate signal and never ends
+	deaf = "deaf"
+)
+
+func TestMain(m *testing.M) {
+	if mode := os.Getenv(childEnv); mode != "" {
+		os.Exit(runChild(mode, os.Args[1]))
+	}
+	os.Exit(m.Run())
+}
+
+// runChild is not a shell script: a shell runs a trap only between commands, so bash loses sight of a signal
+// that arrives just before its read blocks until something is typed. Here the signals are caught before
+// "ready" is printed and each one is reported at once.
+func runChild(mode, group string) int {
+	signals := make(chan os.Signal, 8)
+	if mode != reads {
+		signal.Notify(signals, os.Interrupt)
+	}
+	if mode == deaf {
+		signal.Ignore(syscall.SIGTERM)
+	}
+	if err := os.WriteFile(group, []byte(strconv.Itoa(os.Getpid())), 0o600); err != nil {
+		fmt.Println(err)
+		return 1
+	}
+	lines := make(chan string)
+	go func() {
+		for scanner := bufio.NewScanner(os.Stdin); scanner.Scan(); {
+			lines <- scanner.Text()
+		}
+	}()
+	fmt.Println("ready")
+	for {
+		select {
+		case <-signals:
+			fmt.Println("got INT")
+		case line := <-lines:
+			if mode == deaf {
+				continue
+			}
+			fmt.Println("got:" + line)
+			if mode == counting {
+				return 3
+			}
+			return 0
+		}
+	}
+}
+
 // TestTerminal runs the built binary on a pseudo terminal: the command reads it, and what is typed there
 // reaches the command once.
 func TestTerminal(t *testing.T) {
@@ -25,10 +88,6 @@ func TestTerminal(t *testing.T) {
 		ctrlC = "\x03"
 		soft  = "soft"
 		again = "retry"
-		// the command goes on after an interrupt until it reads a line. It fails then: it can end before toolkit
-		// has seen the keyboard's signal, so a success would not tell whether toolkit was interrupted
-		counting = `trap 'echo got INT' INT; echo ready; until read -r x; do :; done; echo "got:$x"; exit 3`
-		deaf     = `trap 'echo got INT' INT; trap '' TERM; echo ready; while :; do read -r x; done`
 	)
 	wraps := map[string][]string{
 		soft:  {"step", "soft", "--stop-timeout", "1h", "--"},
@@ -41,30 +100,32 @@ func TestTerminal(t *testing.T) {
 	}
 	tests := []struct {
 		name    string
-		script  string
+		mode    string
 		steps   []step
 		wantErr bool
 	}{
 		{
-			name: "reads a line", script: `echo ready; read -r x; echo "got:$x"`,
+			name: "reads a line", mode: reads,
 			steps: []step{{typed: "hello\n", want: "got:hello"}},
 		},
 		{
-			name: "interrupt from the keyboard", script: counting, wantErr: true,
+			name: "interrupt from the keyboard", mode: counting, wantErr: true,
 			steps: []step{{typed: ctrlC, want: "got INT"}, {typed: "hello\n", want: "got:hello"}},
 		},
 		{
-			name: "terminate from elsewhere is passed on as an interrupt", script: counting, wantErr: true,
+			name: "terminate from elsewhere is passed on as an interrupt", mode: counting, wantErr: true,
 			steps: []step{{signal: syscall.SIGTERM, want: "got INT"}, {typed: "hello\n", want: "got:hello"}},
 		},
 		{
 			// the first signal comes from elsewhere: the command's answer shows that toolkit has taken it, so
 			// the one from the keyboard cannot merge with it
-			name: "interrupt from the keyboard as the second signal ends it", script: deaf, wantErr: true,
+			name: "interrupt from the keyboard as the second signal ends it", mode: deaf, wantErr: true,
 			steps: []step{{signal: syscall.SIGTERM, want: "got INT"}, {typed: ctrlC}},
 		},
 	}
 	tool := buildTool(t)
+	self, err := os.Executable()
+	require.NoError(t, err)
 	for _, tc := range tests {
 		for wrap, args := range wraps {
 			t.Run(wrap+" "+tc.name, func(t *testing.T) {
@@ -73,10 +134,11 @@ func TestTerminal(t *testing.T) {
 				killGroupOf(t, group)
 				master, slave := testhelpers.OpenPTY(t)
 				require.NoError(t, master.SetDeadline(time.Now().Add(readLimit)))
-				argv := append(append([]string{}, args...), "bash", "-c", `echo $$ > "$0"; `+tc.script, group)
+				argv := append(append([]string{}, args...), self, group)
 				cmd := exec.Command(tool, argv...)
 				cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
-				cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+				// GORACE: a race build otherwise waits a second before it exits
+				cmd.Env = []string{"PATH=" + os.Getenv("PATH"), childEnv + "=" + tc.mode, "GORACE=atexit_sleep_ms=0"}
 				// a session of its own with the pseudo terminal as its controlling terminal
 				cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true}
 				require.NoError(t, cmd.Start())
@@ -111,7 +173,7 @@ func TestTerminal(t *testing.T) {
 				} else {
 					require.NoError(t, err)
 				}
-				if tc.script == counting {
+				if tc.mode == counting {
 					assert.Equal(t, 1, strings.Count(got, "got INT"), "screen: %s", got)
 				}
 			})
