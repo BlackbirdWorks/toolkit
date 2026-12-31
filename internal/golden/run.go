@@ -120,13 +120,13 @@ func (c *runFlags) run(rt *runtime.Runtime, record bool) error {
 	r.vars["work"] = work
 
 	if err := r.all(rt.Ctx); err != nil {
-		return err
+		return r.written(err)
 	}
 	if c.JSON {
 		enc := json.NewEncoder(rt.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(r.report); err != nil {
-			return fmt.Errorf("write report: %w", err)
+			return r.written(fmt.Errorf("write report: %w", err))
 		}
 	}
 	if r.report.Failed > 0 {
@@ -136,6 +136,20 @@ func (c *runFlags) run(rt *runtime.Runtime, record bool) error {
 		}
 	}
 	return nil
+}
+
+// written adds to the error of a run that did not finish how many fixtures it had already written.
+func (r *recorder) written(err error) error {
+	n := 0
+	for _, res := range r.report.Results {
+		if res.State == stateRecorded {
+			n++
+		}
+	}
+	if n == 0 {
+		return err
+	}
+	return fmt.Errorf("fixtures written before the run stopped: %d: %w", n, err)
 }
 
 func (r *recorder) load() error {

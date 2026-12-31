@@ -178,7 +178,7 @@ commands:
       - {path: "tests/answers/*.txt", from: "{work}/src/answers", ignoreExtra: true}
 ```
 
-`{root}`, `{work}` (temporary, removed after the run), `{out}` (a new one for each command), `{ref}` and captured names are replaced in steps, copies and `from`. Steps run without a shell, relative to the root unless `dir` says otherwise. A missing final newline is not a difference.
+`{root}`, `{work}` (temporary, removed after the run), `{out}` (a new one for each command), `{ref}` and captured names are replaced in steps, copies and `from`. Steps run without a shell, relative to the root unless `dir` says otherwise. A missing final newline is not a difference. Placed copies and `{work}` are removed also when the result cannot be written; a `refresh` that stops then says how many fixtures it had written.
 
 ### Golden copy
 

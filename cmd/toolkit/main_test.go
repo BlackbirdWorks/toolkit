@@ -395,6 +395,60 @@ func TestGoldenCopyClosedStdout(t *testing.T) {
 	}
 }
 
+// TestGoldenRunClosedStdout runs `golden drift | true` and `golden refresh | true`: the placed copy and
+// the work folder must be gone although the first result line cannot be written.
+func TestGoldenRunClosedStdout(t *testing.T) {
+	t.Parallel()
+
+	tool := buildTool(t)
+	tests := []struct {
+		name    string
+		sub     string
+		fixture string
+		stderr  string
+	}{
+		{name: "drift", sub: "drift", fixture: "old\n", stderr: "toolkit: write result: "},
+		{
+			name: "refresh", sub: "refresh", fixture: "new\n",
+			stderr: "toolkit: fixtures written before the run stopped: 1: write result: ",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, temp := t.TempDir(), t.TempDir()
+			for name, content := range map[string]string{
+				"golden.yaml": "manifest: manifest.yaml\ncommands:\n  - name: rows\n" +
+					"    copy: [{from: input, to: placed/rows}]\n" +
+					"    steps: [{run: [cp, placed/rows/rows, \"{out}/rows\"]}]\n" +
+					"    outputs: [{path: data/rows}]\n",
+				"input/rows": "new\n",
+				"data/rows":  "old\n",
+			} {
+				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(content), 0o600))
+			}
+
+			cmd := exec.Command(tool, "golden", tc.sub, "--config", filepath.Join(root, "golden.yaml"), "--root", root)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + temp}
+			var stderr strings.Builder
+			cmd.Stdout, cmd.Stderr = closedPipe(t), &stderr
+			var exit *exec.ExitError
+			require.ErrorAs(t, cmd.Run(), &exit)
+
+			assert.Equal(t, 1, exit.ExitCode(), "%s", exit)
+			assert.Contains(t, stderr.String(), tc.stderr)
+			assert.NoDirExists(t, filepath.Join(root, "placed", "rows"))
+			left, err := os.ReadDir(temp)
+			require.NoError(t, err)
+			assert.Empty(t, left, "the work folder is left behind")
+			got, err := os.ReadFile(filepath.Join(root, "data", "rows"))
+			require.NoError(t, err)
+			assert.Equal(t, tc.fixture, string(got))
+		})
+	}
+}
+
 func readUntil(t *testing.T, r *bufio.Reader, want string) string {
 	t.Helper()
 	var all string
