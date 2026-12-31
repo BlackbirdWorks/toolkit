@@ -271,7 +271,7 @@ builds:
 
 ```bash
 mkdir -p target/tools
-ln -sfn "$(command -v toolkit)" target/tools/toolkit-cargo-auditable
+ln -sfn "$(realpath "$(command -v toolkit)")" target/tools/toolkit-cargo-auditable
 PATH="$PWD/target/tools:$PATH" goreleaser build --snapshot --clean
 ```
 
