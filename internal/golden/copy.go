@@ -552,23 +552,27 @@ func loadCopyConfig(cfgPath string) (copyConfig, error) {
 func checkDestinations(cfg copyConfig) error {
 	fold := func(p string) string { return strings.ToLower(strings.ToUpper(p)) }
 	outs := make([]string, 0, len(cfg.Files)+1)
+	keys := make([]string, 0, len(cfg.Files)+1) // outs, folded
 	// The manifest path is reserved first so that no copied file can collide with it.
 	seen := map[string]string{fold(cfg.Manifest): cfg.Manifest}
 	for _, f := range cfg.Files {
 		out := path.Join(cfg.TargetDir, f.To)
-		if other, ok := seen[fold(out)]; ok {
+		key := fold(out)
+		if other, ok := seen[key]; ok {
 			if other == out {
 				return fmt.Errorf("duplicate destination path %q", out)
 			}
 			return fmt.Errorf("destination paths %q and %q differ only by case", other, out)
 		}
-		seen[fold(out)] = out
+		seen[key] = out
 		outs = append(outs, out)
+		keys = append(keys, key)
 	}
 	// A destination inside another cannot be written: one would have to be both a file and a folder.
 	// The config order decides which pair is reported.
-	for _, out := range append(outs, cfg.Manifest) {
-		for dir := path.Dir(fold(out)); dir != "."; dir = path.Dir(dir) {
+	outs, keys = append(outs, cfg.Manifest), append(keys, fold(cfg.Manifest))
+	for i, out := range outs {
+		for dir := path.Dir(keys[i]); dir != "."; dir = path.Dir(dir) {
 			if outer, ok := seen[dir]; ok {
 				return fmt.Errorf("destination path %q is inside destination path %q", out, outer)
 			}

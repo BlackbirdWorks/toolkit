@@ -274,8 +274,8 @@ func TestGoldenCopyClosedStdout(t *testing.T) {
 			require.NoError(t, os.WriteFile(cfg, []byte("repository: example/source\ntargetDir: out\n"+
 				"manifest: out/SOURCE.json\nfiles:\n  - from: a\n  - from: b\n  - from: c\n"), 0o600))
 
-			read, write, err := os.Pipe()
-			require.NoError(t, err)
+			read, write, pipeErr := os.Pipe()
+			require.NoError(t, pipeErr)
 			require.NoError(t, read.Close())
 			defer write.Close()
 			argv := append([]string{"golden", "copy", "--config", cfg, "--source", src, "--root", dst}, tc.extra...)
