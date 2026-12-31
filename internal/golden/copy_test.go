@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -48,18 +49,21 @@ func runGoldenCopy(args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// cancelledOnceStaged is a context that is cancelled from the moment dir holds a temporary file.
-type cancelledOnceStaged struct {
+// onceStaged is a context that calls then, and returns its result, from the moment a file matches pattern.
+type onceStaged struct {
 	context.Context
-	dir string
+	pattern string
+	then    func() error
 }
 
-func (c cancelledOnceStaged) Err() error {
-	if staged, _ := filepath.Glob(filepath.Join(c.dir, ".*.tmp-*")); len(staged) > 0 {
-		return context.Canceled
+func (c onceStaged) Err() error {
+	if staged, _ := filepath.Glob(c.pattern); len(staged) > 0 {
+		return c.then()
 	}
 	return c.Context.Err()
 }
+
+func cancel() error { return context.Canceled }
 
 func initCopySourceRepo(t *testing.T) (string, string, string) {
 	t.Helper()
@@ -345,7 +349,16 @@ func TestGoldenCopy(t *testing.T) {
 			{
 				name: "cancelled after the first file is staged",
 				ctx: func(t *testing.T, dst string) context.Context {
-					return cancelledOnceStaged{Context: t.Context(), dir: filepath.Join(dst, "copied")}
+					pattern := filepath.Join(dst, "copied", ".*.tmp-*")
+					return onceStaged{Context: t.Context(), pattern: pattern, then: cancel}
+				},
+				wantErr: "golden copy cancelled, nothing was written: context canceled",
+			},
+			{
+				name: "cancelled after the manifest is staged",
+				ctx: func(t *testing.T, dst string) context.Context {
+					pattern := filepath.Join(dst, "copied", ".SOURCE.json.tmp-*")
+					return onceStaged{Context: t.Context(), pattern: pattern, then: cancel}
 				},
 				wantErr: "golden copy cancelled, nothing was written: context canceled",
 			},
@@ -386,6 +399,72 @@ func TestGoldenCopy(t *testing.T) {
 				assert.Equal(t, "old manifest\n", string(manifest))
 			})
 		}
+	})
+
+	t.Run("a failed rename stops before the manifest and leaves no empty folder", func(t *testing.T) {
+		t.Parallel()
+		src, _, _ := initCopySourceRepo(t)
+		dst := t.TempDir()
+		cfgPath := writeCopyFile(t, dst, "copy.yaml", "repository: example/source\nsourceSubdir: suites\n"+
+			"targetDir: copied\nmanifest: copied/SOURCE.json\nfiles:\n  - from: z.yaml\n  - from: bootstrap.yaml\n"+
+			"  - from: nested/spec.yaml\n    to: deep/new/spec.yaml\n")
+		writeCopyFile(t, dst, "copied/SOURCE.json", "old manifest\n")
+
+		// Once all is staged, make the second destination a folder that is not empty: its rename fails.
+		var block sync.Once
+		ctx := onceStaged{
+			Context: t.Context(),
+			pattern: filepath.Join(dst, "copied", ".SOURCE.json.tmp-*"),
+			then: func() error {
+				block.Do(func() { writeCopyFile(t, dst, "copied/bootstrap.yaml/keep", "x\n") })
+				return t.Context().Err()
+			},
+		}
+		var stdout, stderr bytes.Buffer
+		code := cli.Main(ctx,
+			[]string{"golden", "copy", "--config", cfgPath, "--source", src, "--root", dst},
+			strings.NewReader(""), &stdout, &stderr,
+			func(string) (string, bool) { return "", false }, cli.BuildInfo{Version: "test"})
+
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout.String(), "FAIL bootstrap.yaml (write: rename")
+		assert.NotContains(t, stdout.String(), "manifest ")
+		assert.Contains(t, stderr.String(),
+			"1 golden copy check(s) failed: 1 of 3 files replaced, manifest not updated\n")
+
+		var got []string
+		require.NoError(t, fs.WalkDir(os.DirFS(dst), ".", func(p string, _ fs.DirEntry, err error) error {
+			if p != "." {
+				got = append(got, p)
+			}
+			return err
+		}))
+		assert.ElementsMatch(t, []string{
+			"copied", "copied/SOURCE.json", "copied/bootstrap.yaml", "copied/bootstrap.yaml/keep",
+			"copied/z.yaml", "copy.yaml",
+		}, got)
+		manifest, err := os.ReadFile(filepath.Join(dst, "copied/SOURCE.json"))
+		require.NoError(t, err)
+		assert.Equal(t, "old manifest\n", string(manifest))
+	})
+
+	t.Run("a cancellation after the first rename does not stop the copy", func(t *testing.T) {
+		t.Parallel()
+		src, _, _ := initCopySourceRepo(t)
+		dst := t.TempDir()
+		cfgPath := writeCopyFile(t, dst, "copy.yaml", "repository: example/source\nsourceSubdir: suites\n"+
+			"targetDir: copied\nmanifest: copied/SOURCE.json\nfiles:\n  - from: z.yaml\n  - from: bootstrap.yaml\n")
+		// z.yaml exists only once it has been renamed into place.
+		ctx := onceStaged{Context: t.Context(), pattern: filepath.Join(dst, "copied", "z.yaml"), then: cancel}
+		var stdout, stderr bytes.Buffer
+		code := cli.Main(ctx,
+			[]string{"golden", "copy", "--config", cfgPath, "--source", src, "--root", dst},
+			strings.NewReader(""), &stdout, &stderr,
+			func(string) (string, bool) { return "", false }, cli.BuildInfo{Version: "test"})
+
+		assert.Equal(t, runtime.ExitOK, code, "stderr=%s", stderr.String())
+		assert.FileExists(t, filepath.Join(dst, "copied/bootstrap.yaml"))
+		assert.FileExists(t, filepath.Join(dst, "copied/SOURCE.json"))
 	})
 
 	t.Run("partial source failure writes neither files nor manifest", func(t *testing.T) {

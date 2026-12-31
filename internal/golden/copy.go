@@ -113,6 +113,8 @@ type copyReport struct {
 	Files      orderedFileHashes `json:"files"`
 	Results    []copyResult      `json:"results"`
 	Failed     int               `json:"failed"`
+	// note is added to the error of a run that stopped part way.
+	note string
 }
 
 type preparedFile struct {
@@ -365,6 +367,7 @@ func writeCopy(
 				name = prepared[i].to
 			}
 			rep.add(stateFail, name, fmt.Sprintf("write: %v", rErr))
+			rep.note = fmt.Sprintf("%d of %d files replaced, manifest not updated", i, len(prepared))
 			break
 		}
 		if isManifest {
@@ -437,10 +440,11 @@ func runIndexed(n int, fn func(i int)) {
 func finishCopyReport(rt *runtime.Runtime, asJSON bool, rep copyReport) error {
 	writeErr := writeCopyReport(rt.Stdout, asJSON, rep)
 	if rep.Failed > 0 {
-		return &runtime.ExitError{
-			Code: runtime.ExitFailure,
-			Err:  fmt.Errorf("%d golden copy check(s) failed", rep.Failed),
+		msg := fmt.Sprintf("%d golden copy check(s) failed", rep.Failed)
+		if rep.note != "" {
+			msg += ": " + rep.note
 		}
+		return &runtime.ExitError{Code: runtime.ExitFailure, Err: errors.New(msg)}
 	}
 	if writeErr != nil {
 		return fmt.Errorf("write report: %w", writeErr)
@@ -723,7 +727,6 @@ type copyTxn struct {
 	evalRootAbs string
 	staged      []stagedFile
 	madeDirs    []string
-	renamed     bool
 	seq         int
 }
 
@@ -779,21 +782,14 @@ func (t *copyTxn) stage(relPath string, data []byte, mode os.FileMode) error {
 
 // rename moves one staged file over its destination.
 func (t *copyTxn) rename(f stagedFile) error {
-	if err := os.Rename(t.abs(f.tmpRel), t.abs(f.dstRel)); err != nil {
-		return err
-	}
-	t.renamed = true
-	return nil
+	return os.Rename(t.abs(f.tmpRel), t.abs(f.dstRel))
 }
 
-// discard removes the temporary files that were not renamed. When nothing was renamed, it also removes
-// the folders that staging made.
+// discard removes the temporary files that were not renamed, and the folders that staging made and that
+// are still empty.
 func (t *copyTxn) discard() {
 	for _, f := range t.staged {
 		_ = t.root.Remove(f.tmpRel)
-	}
-	if t.renamed {
-		return
 	}
 	for i := len(t.madeDirs) - 1; i >= 0; i-- {
 		_ = t.root.Remove(t.madeDirs[i])
