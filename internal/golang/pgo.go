@@ -68,8 +68,8 @@ func (c *ChangedCmd) Run(rt *runtime.Runtime) error {
 type ValidateCmd struct {
 	Profile        string `arg:"" help:"Path to Go PGO profile to validate."`
 	GoCmd          string `default:"go" env:"GOCMD" help:"Go executable to invoke." name:"go-cmd"`
-	MinBytes       int64  `default:"0" env:"PGO_PROFILE_MIN_BYTES" help:"Minimum allowed profile size in bytes (0 = no min)." name:"min-bytes"`
-	MaxBytes       int64  `default:"0" env:"PGO_PROFILE_MAX_BYTES" help:"Maximum allowed profile size in bytes (0 = no max)." name:"max-bytes"`
+	MinBytes       int64  `default:"4096" env:"PGO_PROFILE_MIN_BYTES" help:"Minimum allowed profile size in bytes (0 = no min)." name:"min-bytes"`
+	MaxBytes       int64  `default:"2097152" env:"PGO_PROFILE_MAX_BYTES" help:"Maximum allowed profile size in bytes (0 = no max)." name:"max-bytes"`
 	RequireSamples bool   `help:"Require pprof output to report at least one sample." name:"require-samples"`
 }
 

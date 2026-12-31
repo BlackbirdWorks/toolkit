@@ -1032,7 +1032,7 @@ esac
 	_ = baseOpen(ghLog).Run(rt)
 	jqBytes, jqErr := os.ReadFile(jqLog)
 	require.NoError(t, jqErr)
-	assert.Contains(t, string(jqBytes), "isCrossRepository")
+	assert.Contains(t, string(jqBytes), "select(.isCrossRepository == false)")
 
 	// 11. CollectCmd preserves caller env over config DefaultEnv.
 	envCfg := filepath.Join(dir, "env.yaml")

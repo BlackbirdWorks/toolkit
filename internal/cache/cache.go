@@ -25,8 +25,8 @@ import (
 const bytesPerGB = 1024 * 1024 * 1024
 
 var (
-	rollingOSSuffixRe = regexp.MustCompile(`-(Linux|Windows|macOS)-.*$`)
-	codeqlSuffixRe    = regexp.MustCompile(`-(?:[0-9a-f]{40}|[0-9a-f]{64})-[0-9]+-[0-9]+$`)
+	rollingOSGroupRe = regexp.MustCompile(`^(.*-(?:Linux|Windows|macOS)(?:-(?:X86|X64|ARM|ARM64))?)-.*$`)
+	codeqlSuffixRe   = regexp.MustCompile(`-(?:[0-9a-f]{40}|[0-9a-f]{64})-[0-9]+-[0-9]+$`)
 )
 
 // Cmd groups cache subcommands.
@@ -335,7 +335,7 @@ func SelectStaleCaches(entries []*github.ActionsCache, keepGo, keepCodeQL int) [
 		var group string
 		switch {
 		case strings.HasPrefix(key, "go-"):
-			group = rollingOSSuffixRe.ReplaceAllString(key, "")
+			group = rollingOSGroupRe.ReplaceAllString(key, "$1")
 			isGoGroup[group] = true
 		case strings.HasPrefix(key, "codeql-overlay-base-database-"):
 			group = codeqlSuffixRe.ReplaceAllString(key, "")

@@ -3,13 +3,13 @@ package drivercheck
 import (
 	"bytes"
 	"context"
+	"crypto/sha1" //nolint:gosec // RFC 6455 requires SHA-1 for the handshake; not a security use
 	"embed"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/bits"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -569,64 +569,11 @@ func readWSFrame(r io.Reader) (byte, []byte, error) {
 	return opcode, payload, nil
 }
 
-// wsAcceptKey computes the RFC 6455 Sec-WebSocket-Accept value using RFC 3174 SHA-1.
+// wsAcceptKey computes the RFC 6455 Sec-WebSocket-Accept value.
 func wsAcceptKey(clientKey string) string {
-	sum := sha1Digest([]byte(clientKey + websocketGUID))
+	raw := []byte(clientKey + websocketGUID)
+	sum := sha1.Sum(raw) //nolint:gosec // RFC 6455 requires SHA-1 for the handshake; not a security use
 	return base64.StdEncoding.EncodeToString(sum[:])
-}
-
-// sha1Digest implements RFC 3174 SHA-1 for the RFC 6455 WebSocket handshake only.
-func sha1Digest(data []byte) [20]byte {
-	msgLen := len(data)
-	paddedLen := ((msgLen + 9 + 63) / 64) * 64
-	buf := make([]byte, paddedLen)
-	copy(buf, data)
-	buf[msgLen] = 0x80
-	binary.BigEndian.PutUint64(buf[paddedLen-8:], uint64(msgLen)*8)
-
-	h0, h1, h2, h3, h4 := uint32(0x67452301), uint32(0xefcdab89),
-		uint32(0x98badcfe), uint32(0x10325476), uint32(0xc3d2e1f0)
-	var w [80]uint32
-	for off := 0; off < paddedLen; off += 64 {
-		for i := range 16 {
-			w[i] = binary.BigEndian.Uint32(buf[off+i*4:])
-		}
-		for i := 16; i < 80; i++ {
-			w[i] = bits.RotateLeft32(w[i-3]^w[i-8]^w[i-14]^w[i-16], 1)
-		}
-		a, b, c, d, e := h0, h1, h2, h3, h4
-		for i := range 80 {
-			var f, k uint32
-			switch {
-			case i < 20:
-				f = (b & c) | ((^b) & d)
-				k = 0x5a827999
-			case i < 40:
-				f = b ^ c ^ d
-				k = 0x6ed9eba1
-			case i < 60:
-				f = (b & c) | (b & d) | (c & d)
-				k = 0x8f1bbcdc
-			default:
-				f = b ^ c ^ d
-				k = 0xca62c1d6
-			}
-			tmp := bits.RotateLeft32(a, 5) + f + e + k + w[i]
-			e, d, c, b, a = d, c, bits.RotateLeft32(b, 30), a, tmp
-		}
-		h0 += a
-		h1 += b
-		h2 += c
-		h3 += d
-		h4 += e
-	}
-	var out [20]byte
-	binary.BigEndian.PutUint32(out[0:4], h0)
-	binary.BigEndian.PutUint32(out[4:8], h1)
-	binary.BigEndian.PutUint32(out[8:12], h2)
-	binary.BigEndian.PutUint32(out[12:16], h3)
-	binary.BigEndian.PutUint32(out[16:20], h4)
-	return out
 }
 
 func freeLocalPort() (int, error) {

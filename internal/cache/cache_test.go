@@ -453,6 +453,26 @@ func TestSelectStaleCaches(t *testing.T) {
 			wantIDs:    []int64{11, 10},
 		},
 		{
+			name: "keeps newest per OS and architecture separately",
+			entries: []*github.ActionsCache{
+				{ID: github.Ptr(int64(21)), Key: github.Ptr("go-build-test-Linux-X64-main-20261201"), CreatedAt: ts(1)},
+				{ID: github.Ptr(int64(22)), Key: github.Ptr("go-build-test-Linux-X64-main-20261203"), CreatedAt: ts(3)},
+				{
+					ID:        github.Ptr(int64(23)),
+					Key:       github.Ptr("go-build-test-Linux-ARM64-main-20261201"),
+					CreatedAt: ts(1),
+				},
+				{
+					ID:        github.Ptr(int64(24)),
+					Key:       github.Ptr("go-build-test-Linux-ARM64-main-20261202"),
+					CreatedAt: ts(2),
+				},
+			},
+			keepGo:     1,
+			keepCodeQL: 1,
+			wantIDs:    []int64{23, 21},
+		},
+		{
 			name: "keeps all entries when keep exceeds count",
 			entries: []*github.ActionsCache{
 				{ID: github.Ptr(int64(1)), Key: github.Ptr("go-build-macOS-1"), CreatedAt: ts(1)},

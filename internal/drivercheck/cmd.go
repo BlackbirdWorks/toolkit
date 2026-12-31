@@ -49,6 +49,12 @@ func (c *Cmd) Run(rt *runtime.Runtime) error {
 			Err:  errors.New("one of --lock, --root, or --skip-versions is required"),
 		}
 	}
+	if c.SkipVersions && (c.Lock != "" || c.Root != "") {
+		return &runtime.ExitError{
+			Code: runtime.ExitUsage,
+			Err:  errors.New("--skip-versions cannot be combined with --lock or --root"),
+		}
+	}
 	relay, err := newFakeRelay()
 	if err != nil {
 		return fmt.Errorf("start fake relay: %w", err)

@@ -171,6 +171,7 @@ func ReadLCOVFiles(paths []string) (map[string]map[int]uint64, error) {
 		return files, nil
 	}
 	type result struct {
+		idx   int
 		files map[string]map[int]uint64
 		err   error
 	}
@@ -185,7 +186,7 @@ func ReadLCOVFiles(paths []string) (map[string]map[int]uint64, error) {
 			for i := range jobs {
 				local := make(map[string]map[int]uint64)
 				err := parseOneLCOV(paths[i], local)
-				done <- result{files: local, err: err}
+				done <- result{idx: i, files: local, err: err}
 			}
 		}()
 	}
@@ -200,9 +201,11 @@ func ReadLCOVFiles(paths []string) (map[string]map[int]uint64, error) {
 
 	merged := make(map[string]map[int]uint64)
 	var firstErr error
+	firstErrIdx := len(paths)
 	for r := range done {
 		if r.err != nil {
-			if firstErr == nil {
+			if r.idx < firstErrIdx {
+				firstErrIdx = r.idx
 				firstErr = r.err
 			}
 			continue
@@ -241,6 +244,29 @@ func parseASCIIUint(b []byte) (uint64, bool) {
 		v = v*10 + d
 	}
 	return v, true
+}
+
+func parseASCIILineNum(b []byte) (int, bool) {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 {
+		return 0, false
+	}
+	neg := false
+	switch b[0] {
+	case '+':
+		b = b[1:]
+	case '-':
+		neg = true
+		b = b[1:]
+	}
+	v, ok := parseASCIIUint(b)
+	if !ok || v > math.MaxInt {
+		return 0, false
+	}
+	if neg && v != 0 {
+		return 0, false
+	}
+	return int(v), true
 }
 
 func parseOneLCOV(p string, files map[string]map[int]uint64) error {
@@ -292,12 +318,11 @@ func parseOneLCOV(p string, files map[string]map[int]uint64) error {
 				return fmt.Errorf("parse lcov %s:%d: invalid DA record %q", p, lineNo, string(line))
 			}
 			hitsBytes, _, _ := bytes.Cut(rest, []byte(","))
-			lnVal, okLn := parseASCIIUint(lnBytes)
+			ln, okLn := parseASCIILineNum(lnBytes)
 			hits, okHits := parseASCIIUint(hitsBytes)
-			if !okLn || !okHits || lnVal > math.MaxInt {
+			if !okLn || !okHits {
 				return fmt.Errorf("parse lcov %s:%d: invalid DA values %q", p, lineNo, string(line))
 			}
-			ln := int(lnVal)
 			current[ln] = addHits(current[ln], hits)
 		}
 	}

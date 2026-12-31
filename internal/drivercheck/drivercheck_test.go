@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -230,6 +231,30 @@ func (s *stubDriver) forwardToRelay(cfg drivercheck.CreateRequest, path string, 
 	return data
 }
 
+func TestHelperHealth503(t *testing.T) {
+	port := os.Getenv("HELPER_503_PORT")
+	if port == "" {
+		return
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:"+port)
+	if err != nil {
+		return
+	}
+	if rf := os.Getenv("HELPER_503_READY"); rf != "" {
+		_ = os.WriteFile(rf, []byte("ok"), 0o600)
+	}
+	defer func() { _ = ln.Close() }()
+	srv := &http.Server{
+		ReadHeaderTimeout: time.Second,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("down"))
+		}),
+	}
+	_ = srv.Serve(ln)
+}
+
 func TestParseLockfile(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -436,8 +461,9 @@ case "$1" in
 esac
 `)
 		// Wait: with fake docker, no real server listens on the random port, so health succeeds
-		// and GET /v1/health fails, verifying docker start/inspect/rm all ran cleanly.
-		rt := &runtime.Runtime{Ctx: context.Background(), Stdout: io.Discard, Stderr: io.Discard}
+		// and GET /v1/health fails, verifying docker start/inspect/rm and dumpLogs all ran cleanly.
+		var stderr bytes.Buffer
+		rt := &runtime.Runtime{Ctx: context.Background(), Stdout: io.Discard, Stderr: &stderr}
 		cmd := &drivercheck.Cmd{
 			Image:         "ofrep-providers/test:local",
 			Docker:        fakeDocker,
@@ -447,6 +473,52 @@ esac
 		}
 		err := cmd.Run(rt)
 		require.ErrorContains(t, err, "GET /v1/health")
+		assert.Contains(t, stderr.String(), "container log")
+
+		// Also verify dumpLogs runs when runContract returns rep.Failed > 0 (not just transport error).
+		var failStderr bytes.Buffer
+		var failStdout bytes.Buffer
+		helperDocker := filepath.Join(dir, "docker-503")
+		readyFile := filepath.Join(dir, "ready-503")
+		pidFile := filepath.Join(dir, "pid-503")
+		testhelpers.WriteExec(t, helperDocker, fmt.Sprintf(`#!/bin/sh
+case "$1" in
+  run)
+    port=""
+    prev=""
+    for a in "$@"; do
+      if [ "$prev" = "-e" ]; then port="${a#PORT=}"; fi
+      prev="$a"
+    done
+    HELPER_503_PORT="$port" HELPER_503_READY=%q %q -test.run=^TestHelperHealth503$ >/dev/null 2>&1 &
+    echo $! > %q
+    echo "cid-503"
+    ;;
+  inspect)
+    if [ -f %q ]; then echo "healthy 10001:10001"; else echo "starting 10001:10001"; fi
+    ;;
+  logs) echo "contract-fail-marker" ;;
+  rm)
+    if [ -f %q ]; then kill "$(cat %q)" 2>/dev/null || true; fi
+    ;;
+esac
+`, readyFile, os.Args[0], pidFile, readyFile, pidFile, pidFile))
+		err = (&drivercheck.Cmd{
+			Image:         "ofrep-providers/fail:local",
+			Docker:        helperDocker,
+			SkipVersions:  true,
+			HealthTimeout: 2 * time.Second,
+			PollInterval:  10 * time.Millisecond,
+		}).Run(&runtime.Runtime{Ctx: context.Background(), Stdout: &failStdout, Stderr: &failStderr})
+		assert.Equal(t, runtime.ExitFailure, runtime.ExitCodeOf(err))
+		assert.Contains(t, failStdout.String(), "FAIL health")
+		assert.Contains(t, failStderr.String(), "contract-fail-marker")
+
+		// Verify --skip-versions cannot be combined with --lock or --root.
+		err = (&drivercheck.Cmd{BaseURL: "http://127.0.0.1:1", SkipVersions: true, Lock: "go.mod"}).Run(rt)
+		assert.Equal(t, runtime.ExitUsage, runtime.ExitCodeOf(err))
+		err = (&drivercheck.Cmd{BaseURL: "http://127.0.0.1:1", SkipVersions: true, Root: dir}).Run(rt)
+		assert.Equal(t, runtime.ExitUsage, runtime.ExitCodeOf(err))
 	})
 
 	t.Run("huge int fits exact big.Int json", func(t *testing.T) {
@@ -1320,7 +1392,7 @@ esac
 					BaseURL:      srv.URL,
 					SkipVersions: true,
 					LongPollMs:   20,
-					EventTimeout: 60 * time.Millisecond,
+					EventTimeout: 2 * time.Second,
 					FlipDelay:    5 * time.Millisecond,
 				}).Run(rt)
 				require.Error(t, err)
@@ -1549,35 +1621,40 @@ esac
 					BaseURL:      srv.URL,
 					SkipVersions: true,
 					LongPollMs:   20,
-					EventTimeout: 60 * time.Millisecond,
+					EventTimeout: 2 * time.Second,
 					FlipDelay:    5 * time.Millisecond,
 				}).Run(rt)
 				require.Error(t, err)
-				wantSub := map[string]string{
-					"malformed":         "malformed body check",
-					"create":            "EOF",
-					"evaluate":          "EOF",
-					"ready":             "EOF",
-					"events":            "events:",
-					"eval-after":        "evaluate after change:",
-					"longpoll":          "long poll:",
-					"track":             "EOF",
-					"context-change":    "context change:",
-					"typed-ctx":         "EOF",
-					"huge-ctx":          "EOF",
-					"refused":           "EOF",
-					"delete":            "delete:",
-					"after-delete":      "after delete:",
-					"refused-500":       "refused key: status=500",
-					"refused-eval-drop": "refused key eval:",
-					"track-wrong-kind":  "tracking kind:",
-					"ctx-bad-json":      "typed context never reached relay",
-					"ctx-marshal-fail":  "context field \"num\" changed",
+				want := map[string]struct {
+					step string
+					msg  string
+				}{
+					"malformed":         {msg: "malformed body check"},
+					"create":            {step: "create", msg: "EOF"},
+					"evaluate":          {step: "evaluate", msg: "EOF"},
+					"ready":             {step: "ready", msg: "EOF"},
+					"events":            {step: "events", msg: "events:"},
+					"eval-after":        {step: "events", msg: "evaluate after change:"},
+					"longpoll":          {step: "events", msg: "long poll:"},
+					"track":             {step: "tracking", msg: "EOF"},
+					"context-change":    {step: "context-change", msg: "context change:"},
+					"typed-ctx":         {step: "context", msg: "EOF"},
+					"huge-ctx":          {step: "context", msg: "EOF"},
+					"refused":           {step: "refused-key", msg: "EOF"},
+					"delete":            {step: "delete", msg: "delete:"},
+					"after-delete":      {step: "after-delete", msg: "after delete:"},
+					"refused-500":       {step: "refused-key", msg: "refused key: status=500"},
+					"refused-eval-drop": {step: "refused-key", msg: "refused key eval:"},
+					"track-wrong-kind":  {step: "tracking", msg: "tracking kind:"},
+					"ctx-bad-json":      {step: "context", msg: "typed context never reached relay"},
+					"ctx-marshal-fail":  {step: "context", msg: "context field \"num\" changed"},
 				}[stage]
 				if stage == "malformed" {
-					assert.Contains(t, err.Error(), wantSub)
+					assert.Contains(t, err.Error(), want.msg)
 				} else {
-					assert.Contains(t, stdout.String(), wantSub)
+					out := stdout.String()
+					assert.Contains(t, out, "FAIL kind:"+kind+":"+want.step)
+					assert.Contains(t, out, want.msg)
 				}
 			})
 		}
@@ -1673,7 +1750,7 @@ esac
 					defer srv.Close()
 					var stdout bytes.Buffer
 					rt := &runtime.Runtime{Ctx: context.Background(), Stdout: &stdout, Stderr: io.Discard}
-					err := (&drivercheck.Cmd{BaseURL: srv.URL, SkipVersions: true, LongPollMs: 10, EventTimeout: 50 * time.Millisecond, FlipDelay: 5 * time.Millisecond}).Run(
+					err := (&drivercheck.Cmd{BaseURL: srv.URL, SkipVersions: true, LongPollMs: 10, EventTimeout: 2 * time.Second, FlipDelay: 5 * time.Millisecond}).Run(
 						rt,
 					)
 					require.Error(t, err)
