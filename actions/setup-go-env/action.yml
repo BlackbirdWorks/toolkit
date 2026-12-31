@@ -1,5 +1,5 @@
 name: Setup Go Temp/Cache Env
-description: Pick a writable directory outside /tmp tmpfs for Go temp and cache files and export GITHUB_ENV.
+description: Pick a writable directory outside /tmp tmpfs for Go temp and cache files, export GITHUB_ENV, and optionally manage Go build/module caches.
 
 inputs:
   checksums-sha256:
@@ -26,6 +26,47 @@ inputs:
     description: Comma-separated environment variables to export (subset of GOTMPDIR,TMPDIR,GOCACHE,GOLANGCI_LINT_CACHE).
     required: false
     default: ""
+  cache:
+    description: '"true" restores and optionally saves the Go build cache directory selected by this action.'
+    required: false
+    default: "false"
+  cache-prefix:
+    description: Rolling cache key prefix (defaults to github.job).
+    required: false
+    default: ""
+  cache-restore-only:
+    description: '"true" restores the Go build cache without saving at the end of the job.'
+    required: false
+    default: "false"
+  cache-lint:
+    description: '"true" includes GOLANGCI_LINT_CACHE in the rolling cache.'
+    required: false
+    default: "false"
+  cache-mod:
+    description: '"true" restores ~/go/pkg/mod keyed on go.sum.'
+    required: false
+    default: "false"
+  cache-bucket:
+    description: Key rotation bucket ("day" for UTC YYYYMMDD, or "run" for github.run_id).
+    required: false
+    default: "day"
+
+outputs:
+  bin:
+    description: Path to the installed toolkit binary.
+    value: ${{ steps.install.outputs.bin }}
+  gocache:
+    description: Selected GOCACHE directory (when exported in vars).
+    value: ${{ steps.setup.outputs.gocache }}
+  golangci-lint-cache:
+    description: Selected GOLANGCI_LINT_CACHE directory (when exported in vars).
+    value: ${{ steps.setup.outputs.golangci_lint_cache }}
+  gotmpdir:
+    description: Selected GOTMPDIR directory (when exported in vars).
+    value: ${{ steps.setup.outputs.gotmpdir }}
+  cache-day:
+    description: UTC YYYYMMDD bucket computed during setup.
+    value: ${{ steps.setup.outputs.cache_day }}
 
 runs:
   using: composite
@@ -40,15 +81,87 @@ runs:
         GH_TOKEN: ${{ github.token }}
       run: bash "${ACTION_ROOT}/scripts/install-action.sh"
 
-    - shell: bash
+    - id: setup
+      shell: bash
       env:
         TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
         PREFER_DIR: ${{ inputs.prefer-dir }}
         USE_SUDO: ${{ inputs.sudo }}
         VARS: ${{ inputs.vars }}
+        CACHE_PREFIX: ${{ inputs.cache-prefix }}
+        GITHUB_JOB: ${{ github.job }}
+        CACHE_BUCKET: ${{ inputs.cache-bucket }}
+        GITHUB_RUN_ID: ${{ github.run_id }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        GITHUB_REF_NAME: ${{ github.ref_name }}
+        RUNNER_OS: ${{ runner.os }}
+        CACHE_LINT: ${{ inputs.cache-lint }}
+        CACHE_ENABLED: ${{ inputs.cache }}
       run: |
         set -euo pipefail
         args=(github setup-go-env --prefer-dir "$PREFER_DIR")
         [[ "$USE_SUDO" == "true" ]] && args+=(--sudo)
         [[ -n "$VARS" ]] && args+=(--vars "$VARS")
         "$TOOLKIT_BIN" "${args[@]}"
+        if [[ "$CACHE_ENABLED" == "true" ]]; then
+          prefix="${CACHE_PREFIX:-$GITHUB_JOB}"
+          prefix="${prefix//[^A-Za-z0-9._-]/_}"
+          scope="${PR_NUMBER:-$GITHUB_REF_NAME}"
+          scope="${scope//[^A-Za-z0-9._-]/_}"
+          if [[ "$CACHE_BUCKET" == "run" ]]; then
+            bucket="$GITHUB_RUN_ID"
+          else
+            bucket="$(date -u +%Y%m%d)"
+          fi
+          key="gocache-${prefix}-${RUNNER_OS}-${scope}-${bucket}"
+          {
+            echo "cache_key=${key}"
+            echo "restore_keys<<EOF"
+            echo "gocache-${prefix}-${RUNNER_OS}-${scope}-"
+            echo "gocache-${prefix}-${RUNNER_OS}-"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Restore Go modules cache
+      if: inputs.cache == 'true' && inputs.cache-mod == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+
+    - name: Restore Go build cache (restore-only)
+      if: inputs.cache == 'true' && inputs.cache-restore-only == 'true' && inputs.cache-lint != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.setup.outputs.gocache }}
+        key: ${{ steps.setup.outputs.cache_key }}
+        restore-keys: ${{ steps.setup.outputs.restore_keys }}
+
+    - name: Restore Go build and lint cache (restore-only)
+      if: inputs.cache == 'true' && inputs.cache-restore-only == 'true' && inputs.cache-lint == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.setup.outputs.gocache }}
+          ${{ steps.setup.outputs.golangci_lint_cache }}
+        key: ${{ steps.setup.outputs.cache_key }}
+        restore-keys: ${{ steps.setup.outputs.restore_keys }}
+
+    - name: Go build cache
+      if: inputs.cache == 'true' && inputs.cache-restore-only != 'true' && inputs.cache-lint != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.setup.outputs.gocache }}
+        key: ${{ steps.setup.outputs.cache_key }}
+        restore-keys: ${{ steps.setup.outputs.restore_keys }}
+
+    - name: Go build and lint cache
+      if: inputs.cache == 'true' && inputs.cache-restore-only != 'true' && inputs.cache-lint == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ${{ steps.setup.outputs.gocache }}
+          ${{ steps.setup.outputs.golangci_lint_cache }}
+        key: ${{ steps.setup.outputs.cache_key }}
+        restore-keys: ${{ steps.setup.outputs.restore_keys }}

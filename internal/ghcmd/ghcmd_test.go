@@ -172,7 +172,11 @@ func TestPRCommentCmd(t *testing.T) {
 		{
 			name: "list API error returns error",
 			setup: func(_ *testing.T, _ string, _, _, _ *string) (ghcmd.PRCommentCmd, http.HandlerFunc) {
-				return ghcmd.PRCommentCmd{Repo: "o/r", PR: 1, Marker: "m"}, func(w http.ResponseWriter, _ *http.Request) {
+				return ghcmd.PRCommentCmd{
+					Repo:   "o/r",
+					PR:     1,
+					Marker: "m",
+				}, func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusInternalServerError)
 					_, _ = w.Write([]byte(`{"message":"boom"}`))
 				}
@@ -182,7 +186,12 @@ func TestPRCommentCmd(t *testing.T) {
 		{
 			name: "edit API error returns error",
 			setup: func(_ *testing.T, _ string, _, _, _ *string) (ghcmd.PRCommentCmd, http.HandlerFunc) {
-				return ghcmd.PRCommentCmd{Repo: "o/r", PR: 1, Marker: "m", Body: "new"}, func(w http.ResponseWriter, r *http.Request) {
+				return ghcmd.PRCommentCmd{
+					Repo:   "o/r",
+					PR:     1,
+					Marker: "m",
+					Body:   "new",
+				}, func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					if r.Method == http.MethodGet {
 						_, _ = w.Write([]byte(`[{"id":5,"body":"m\nold"}]`))
@@ -197,7 +206,12 @@ func TestPRCommentCmd(t *testing.T) {
 		{
 			name: "create API error returns error",
 			setup: func(_ *testing.T, _ string, _, _, _ *string) (ghcmd.PRCommentCmd, http.HandlerFunc) {
-				return ghcmd.PRCommentCmd{Repo: "o/r", PR: 1, Marker: "m", Body: "new"}, func(w http.ResponseWriter, r *http.Request) {
+				return ghcmd.PRCommentCmd{
+					Repo:   "o/r",
+					PR:     1,
+					Marker: "m",
+					Body:   "new",
+				}, func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					if r.Method == http.MethodGet {
 						_, _ = w.Write([]byte(`[]`))
@@ -251,7 +265,13 @@ func TestIssueSyncCmd(t *testing.T) {
 		{
 			name: "creates new open issue",
 			setup: func(_ *testing.T, _ string, _ *string, actions *[]string) (ghcmd.IssueSyncCmd, http.HandlerFunc) {
-				return ghcmd.IssueSyncCmd{Repo: "o/r", Title: "Nightly failed", State: "open", Body: "boom", Token: "tok"},
+				return ghcmd.IssueSyncCmd{
+						Repo:  "o/r",
+						Title: "Nightly failed",
+						State: "open",
+						Body:  "boom",
+						Token: "tok",
+					},
 					func(w http.ResponseWriter, r *http.Request) {
 						w.Header().Set("Content-Type", "application/json")
 						switch r.Method + " " + r.URL.Path {
@@ -271,14 +291,24 @@ func TestIssueSyncCmd(t *testing.T) {
 		{
 			name: "paginates and comments on existing open issue",
 			setup: func(_ *testing.T, _ string, srvURL *string, actions *[]string) (ghcmd.IssueSyncCmd, http.HandlerFunc) {
-				return ghcmd.IssueSyncCmd{Repo: "o/r", Title: "Nightly failed", State: "open", Body: "again", Token: "tok"},
+				return ghcmd.IssueSyncCmd{
+						Repo:  "o/r",
+						Title: "Nightly failed",
+						State: "open",
+						Body:  "again",
+						Token: "tok",
+					},
 					func(w http.ResponseWriter, r *http.Request) {
 						w.Header().Set("Content-Type", "application/json")
 						switch r.Method + " " + r.URL.Path {
 						case "GET /repos/o/r/issues":
 							if r.URL.Query().Get("page") == "" || r.URL.Query().Get("page") == "1" {
 								w.Header().Set("Link", `<`+*srvURL+`/repos/o/r/issues?page=2>; rel="next"`)
-								_, _ = w.Write([]byte(`[{"number":99,"title":"Nightly failed","pull_request":{"url":"https://example.com"}}]`))
+								_, _ = w.Write(
+									[]byte(
+										`[{"number":99,"title":"Nightly failed","pull_request":{"url":"https://example.com"}}]`,
+									),
+								)
 								return
 							}
 							_, _ = w.Write([]byte(`[{"number":5,"title":"Nightly failed"}]`))
@@ -296,7 +326,13 @@ func TestIssueSyncCmd(t *testing.T) {
 		{
 			name: "closes existing issue with comment",
 			setup: func(_ *testing.T, _ string, _ *string, actions *[]string) (ghcmd.IssueSyncCmd, http.HandlerFunc) {
-				return ghcmd.IssueSyncCmd{Repo: "o/r", Title: "Nightly failed", State: "closed", Body: "clean", Token: "tok"},
+				return ghcmd.IssueSyncCmd{
+						Repo:  "o/r",
+						Title: "Nightly failed",
+						State: "closed",
+						Body:  "clean",
+						Token: "tok",
+					},
 					func(w http.ResponseWriter, r *http.Request) {
 						w.Header().Set("Content-Type", "application/json")
 						switch r.Method + " " + r.URL.Path {
@@ -325,7 +361,9 @@ func TestIssueSyncCmd(t *testing.T) {
 				return ghcmd.IssueSyncCmd{Repo: "o/r", Title: "Track", State: "closed", BodyFile: bodyFile},
 					func(w http.ResponseWriter, _ *http.Request) {
 						w.Header().Set("Content-Type", "application/json")
-						_, _ = w.Write([]byte(`[{"number":99,"title":"Track","pull_request":{"url":"https://example.com"}}]`))
+						_, _ = w.Write(
+							[]byte(`[{"number":99,"title":"Track","pull_request":{"url":"https://example.com"}}]`),
+						)
 					}
 			},
 			wantStdout: "nothing to close",
@@ -340,7 +378,12 @@ func TestIssueSyncCmd(t *testing.T) {
 		{
 			name: "missing body-file returns error",
 			setup: func(_ *testing.T, dir string, _ *string, _ *[]string) (ghcmd.IssueSyncCmd, http.HandlerFunc) {
-				return ghcmd.IssueSyncCmd{Repo: "o/r", Title: "t", State: "open", BodyFile: filepath.Join(dir, "missing")}, nil
+				return ghcmd.IssueSyncCmd{
+					Repo:     "o/r",
+					Title:    "t",
+					State:    "open",
+					BodyFile: filepath.Join(dir, "missing"),
+				}, nil
 			},
 			wantErr: true,
 		},
@@ -354,7 +397,11 @@ func TestIssueSyncCmd(t *testing.T) {
 		{
 			name: "list API error returns error",
 			setup: func(_ *testing.T, _ string, _ *string, _ *[]string) (ghcmd.IssueSyncCmd, http.HandlerFunc) {
-				return ghcmd.IssueSyncCmd{Repo: "o/r", Title: "t", State: "open"}, func(w http.ResponseWriter, _ *http.Request) {
+				return ghcmd.IssueSyncCmd{
+					Repo:  "o/r",
+					Title: "t",
+					State: "open",
+				}, func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusInternalServerError)
 					_, _ = w.Write([]byte(`{"message":"boom"}`))
 				}
@@ -364,7 +411,11 @@ func TestIssueSyncCmd(t *testing.T) {
 		{
 			name: "close edit API error returns error",
 			setup: func(_ *testing.T, _ string, _ *string, _ *[]string) (ghcmd.IssueSyncCmd, http.HandlerFunc) {
-				return ghcmd.IssueSyncCmd{Repo: "o/r", Title: "t", State: "closed"}, func(w http.ResponseWriter, r *http.Request) {
+				return ghcmd.IssueSyncCmd{
+					Repo:  "o/r",
+					Title: "t",
+					State: "closed",
+				}, func(w http.ResponseWriter, r *http.Request) {
 					w.Header().Set("Content-Type", "application/json")
 					if r.Method == http.MethodGet {
 						_, _ = w.Write([]byte(`[{"number":5,"title":"t"}]`))
@@ -508,7 +559,18 @@ func TestSetupGoEnvCmd(t *testing.T) {
 				envFile = dir
 			}
 
+			outFile := filepath.Join(dir, "github.out")
 			rt, stdout := makeRT(envFile)
+			rt.LookupEnv = func(k string) (string, bool) {
+				switch k {
+				case "GITHUB_ENV":
+					return envFile, envFile != ""
+				case "GITHUB_OUTPUT":
+					return outFile, true
+				default:
+					return "", false
+				}
+			}
 			err := (&ghcmd.SetupGoEnvCmd{
 				PreferDir:   prefer,
 				FallbackDir: fallback,
@@ -521,6 +583,9 @@ func TestSetupGoEnvCmd(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
+			outData, outErr := os.ReadFile(outFile)
+			require.NoError(t, outErr)
+			assert.Contains(t, string(outData), "cache_day=")
 			assert.Contains(t, stdout.String(), tc.wantSub)
 			data, readErr := os.ReadFile(envFile)
 			require.NoError(t, readErr)

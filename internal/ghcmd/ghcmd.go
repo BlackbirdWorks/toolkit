@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/google/go-github/v83/github"
 
@@ -167,11 +168,23 @@ func (c *IssueSyncCmd) Run(rt *runtime.Runtime) error {
 			return nil
 		}
 		if body != "" {
-			if _, _, err := client.Issues.CreateComment(rt.Ctx, owner, repo, issueNum, &github.IssueComment{Body: github.Ptr(body)}); err != nil {
+			if _, _, err := client.Issues.CreateComment(
+				rt.Ctx,
+				owner,
+				repo,
+				issueNum,
+				&github.IssueComment{Body: github.Ptr(body)},
+			); err != nil {
 				return err
 			}
 		}
-		if _, _, err := client.Issues.Edit(rt.Ctx, owner, repo, issueNum, &github.IssueRequest{State: github.Ptr("closed")}); err != nil {
+		if _, _, err := client.Issues.Edit(
+			rt.Ctx,
+			owner,
+			repo,
+			issueNum,
+			&github.IssueRequest{State: github.Ptr("closed")},
+		); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(rt.Stdout, "closed issue #%d\n", issueNum)
@@ -179,7 +192,13 @@ func (c *IssueSyncCmd) Run(rt *runtime.Runtime) error {
 	}
 
 	if issueNum != 0 {
-		if _, _, err := client.Issues.CreateComment(rt.Ctx, owner, repo, issueNum, &github.IssueComment{Body: github.Ptr(body)}); err != nil {
+		if _, _, err := client.Issues.CreateComment(
+			rt.Ctx,
+			owner,
+			repo,
+			issueNum,
+			&github.IssueComment{Body: github.Ptr(body)},
+		); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintf(rt.Stdout, "commented on issue #%d\n", issueNum)
@@ -231,7 +250,10 @@ func (c *SetupGoEnvCmd) Run(rt *runtime.Runtime) error {
 		if !ok {
 			return &runtime.ExitError{
 				Code: runtime.ExitUsage,
-				Err:  fmt.Errorf("unknown --vars entry %q (allowed: GOTMPDIR, TMPDIR, GOCACHE, GOLANGCI_LINT_CACHE)", k),
+				Err: fmt.Errorf(
+					"unknown --vars entry %q (allowed: GOTMPDIR, TMPDIR, GOCACHE, GOLANGCI_LINT_CACHE)",
+					k,
+				),
 			}
 		}
 		subSet[sub] = struct{}{}
@@ -251,13 +273,25 @@ func (c *SetupGoEnvCmd) Run(rt *runtime.Runtime) error {
 		}
 	}
 	envPath := rt.EnvPath()
+	outPath := rt.OutputPath()
 	for _, key := range vars {
 		sub, _ := varSubdir(key)
 		val := filepath.Join(base, sub)
 		if err := gha.WriteEnv(envPath, key, val); err != nil {
 			return err
 		}
+		if outPath != "" {
+			if err := gha.WriteOutput(outPath, strings.ToLower(key), val); err != nil {
+				return err
+			}
+		}
 		_, _ = fmt.Fprintf(rt.Stdout, "%s=%s\n", key, val)
+	}
+	if outPath != "" {
+		day := time.Now().UTC().Format("20060102")
+		if err := gha.WriteOutput(outPath, "cache_day", day); err != nil {
+			return err
+		}
 	}
 	return nil
 }

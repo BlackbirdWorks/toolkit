@@ -1,0 +1,75 @@
+name: Trim Go Build Cache
+description: Delete aged entries from GOCACHE without running go clean -cache.
+
+inputs:
+  checksums-sha256:
+    description: SHA-256 of the checksums.txt of the toolkit release. When set, nothing that does not match it runs.
+    required: false
+    default: ""
+  require-checksum:
+    description: '"true" refuses to install a released binary without checksums-sha256.'
+    required: false
+    default: "false"
+  version:
+    description: Toolkit version tag or "source".
+    required: false
+    default: ""
+  dir:
+    description: Cache directory to trim (defaults to GOCACHE or go env GOCACHE).
+    required: false
+    default: ""
+  if-low:
+    description: Only trim when free disk space is below min-free-gb or cache size exceeds max-gb.
+    required: false
+    default: "false"
+  minutes:
+    description: Delete entries older than this many minutes.
+    required: false
+    default: "180"
+  min-free-gb:
+    description: Minimum free GB threshold for if-low.
+    required: false
+    default: "60"
+  max-gb:
+    description: Maximum cache size GB threshold for if-low.
+    required: false
+    default: "150"
+  aged-minutes:
+    description: Age threshold used when trimming due to max-gb.
+    required: false
+    default: "720"
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        ACTION_ROOT: ${{ github.action_path }}/../..
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_CHECKSUMS_SHA256: ${{ inputs.checksums-sha256 }}
+        INPUT_REQUIRE_CHECKSUM: ${{ inputs.require-checksum }}
+        GH_TOKEN: ${{ github.token }}
+      run: bash "${ACTION_ROOT}/scripts/install-action.sh"
+
+    - shell: bash
+      env:
+        TOOLKIT_BIN: ${{ steps.install.outputs.bin }}
+        TRIM_DIR: ${{ inputs.dir }}
+        IF_LOW: ${{ inputs.if-low }}
+        MINUTES: ${{ inputs.minutes }}
+        MIN_FREE_GB: ${{ inputs.min-free-gb }}
+        MAX_GB: ${{ inputs.max-gb }}
+        AGED_MINUTES: ${{ inputs.aged-minutes }}
+      run: |
+        set -euo pipefail
+        args=(
+          go cache-trim
+          --minutes "$MINUTES"
+          --min-free-gb "$MIN_FREE_GB"
+          --max-gb "$MAX_GB"
+          --aged-minutes "$AGED_MINUTES"
+        )
+        [[ -n "$TRIM_DIR" ]] && args+=(--dir "$TRIM_DIR")
+        [[ "$IF_LOW" == "true" ]] && args+=(--if-low)
+        "$TOOLKIT_BIN" "${args[@]}"
