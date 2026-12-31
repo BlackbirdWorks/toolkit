@@ -192,6 +192,39 @@ func TestGoldenCopy(t *testing.T) {
 			assert.Contains(t, driftOut, "FAIL renamed/doc.yaml (missing destination file)")
 		})
 
+	t.Run("source may be a folder below the top of the checkout", func(t *testing.T) {
+		t.Parallel()
+		src, _, _ := initCopySourceRepo(t)
+		// A tracked file at the same path from the top must not vouch for an ignored one below --source.
+		writeCopyFile(t, src, "ignored.yaml", "tracked: at the top\n")
+		runGit(t, src, "add", "ignored.yaml")
+		runGit(t, src, "commit", "-m", "top")
+		commit := runGit(t, src, "rev-parse", "HEAD")
+		writeCopyFile(t, src, "suites/ignored.yaml", "secret: nope\n")
+		sub := filepath.Join(src, "suites")
+
+		dst := t.TempDir()
+		cfg := func(name, from string) string {
+			return writeCopyFile(t, dst, name, strings.Join([]string{
+				"repository: example/source",
+				"targetDir: copied",
+				"manifest: SOURCE.json",
+				"files:",
+				"  - from: " + from,
+			}, "\n")+"\n")
+		}
+
+		code, stdout, stderr := runGoldenCopy("--config", cfg("ok.yaml", "nested/spec.yaml"), "--source", sub, "--root", dst)
+		require.Equal(t, runtime.ExitOK, code, "stdout=%s stderr=%s", stdout, stderr)
+		assert.Contains(t, stdout, "manifest SOURCE.json ("+commit+")")
+		assert.FileExists(t, filepath.Join(dst, "copied/nested/spec.yaml"))
+
+		code, stdout, _ = runGoldenCopy("--config", cfg("bad.yaml", "ignored.yaml"), "--source", sub, "--root", dst)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout, "not a tracked regular file")
+		assert.NoFileExists(t, filepath.Join(dst, "copied/ignored.yaml"))
+	})
+
 	t.Run("partial source failure writes neither files nor manifest", func(t *testing.T) {
 		t.Parallel()
 		src, _, _ := initCopySourceRepo(t)

@@ -496,7 +496,9 @@ func verifyTrackedRegularFiles(
 	relPaths []string,
 ) (map[string]bool, error) {
 	args := make([]string, 0, len(relPaths)+6)
-	args = append(args, "-C", srcAbs, "ls-tree", "-z", "--full-tree", commit, "--")
+	// Without --full-tree, ls-tree takes and prints paths relative to srcAbs, which may be a folder
+	// below the top of the checkout. The files are read relative to the same folder.
+	args = append(args, "-C", srcAbs, "ls-tree", "-z", commit, "--")
 	args = append(args, relPaths...)
 	out, err := proc.Command(ctx, gitBin, args...).Output()
 	if err != nil {
