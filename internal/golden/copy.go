@@ -17,6 +17,7 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
@@ -553,17 +554,29 @@ func loadCopyConfig(cfgPath string) (copyConfig, error) {
 	return cfg, nil
 }
 
+// foldCase returns the form of p that is equal for two paths exactly when strings.EqualFold holds: the
+// Unicode simple case folding, one rune for one rune. So "ä" is "Ä", but the dotless "ı" is not "i", and
+// "ß" is not "ss". Normalisation forms are not unified.
+func foldCase(p string) string {
+	return strings.Map(func(r rune) rune {
+		least := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			least = min(least, next)
+		}
+		return least
+	}, p)
+}
+
 // checkDestinations rejects destinations, the manifest included, that cannot all be written. Case is
-// ignored: a config must work on a file system that does not tell two cases apart.
+// ignored, by the rule of foldCase: a config must work on a file system that does not tell two cases apart.
 func checkDestinations(cfg copyConfig) error {
-	fold := func(p string) string { return strings.ToLower(strings.ToUpper(p)) }
 	outs := make([]string, 0, len(cfg.Files)+1)
 	keys := make([]string, 0, len(cfg.Files)+1) // outs, folded
 	// The manifest path is reserved first so that no copied file can collide with it.
-	seen := map[string]string{fold(cfg.Manifest): cfg.Manifest}
+	seen := map[string]string{foldCase(cfg.Manifest): cfg.Manifest}
 	for _, f := range cfg.Files {
 		out := path.Join(cfg.TargetDir, f.To)
-		key := fold(out)
+		key := foldCase(out)
 		if other, ok := seen[key]; ok {
 			if other == out {
 				return fmt.Errorf("duplicate destination path %q", out)
@@ -576,7 +589,7 @@ func checkDestinations(cfg copyConfig) error {
 	}
 	// A destination inside another cannot be written: one would have to be both a file and a folder.
 	// The config order decides which pair is reported.
-	outs, keys = append(outs, cfg.Manifest), append(keys, fold(cfg.Manifest))
+	outs, keys = append(outs, cfg.Manifest), append(keys, foldCase(cfg.Manifest))
 	for i, out := range outs {
 		for dir := path.Dir(keys[i]); dir != "."; dir = path.Dir(dir) {
 			if outer, ok := seen[dir]; ok {

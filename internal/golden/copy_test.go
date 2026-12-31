@@ -825,6 +825,22 @@ func TestGoldenCopy(t *testing.T) {
 				wantErr: `destination path "d/A/b" is inside destination path "d/a"`,
 			},
 			{
+				name: "non-ASCII letters that differ only by case",
+				yaml: "repository: r\nsourceSubdir: suites\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: z.yaml\n    to: ä\n" +
+					"  - from: bootstrap.yaml\n    to: Ä\n",
+				wantErr: `destination paths "d/ä" and "d/Ä" differ only by case`,
+			},
+			{
+				name: "a dotless i is another letter than i",
+				yaml: "repository: r\nsourceSubdir: suites\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: z.yaml\n    to: ı\n" +
+					"  - from: bootstrap.yaml\n    to: i\n",
+			},
+			{
+				name: "two ASCII destinations",
+				yaml: "repository: r\nsourceSubdir: suites\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: z.yaml\n    to: one\n" +
+					"  - from: bootstrap.yaml\n    to: two\n",
+			},
+			{
 				name:    "escaping file from",
 				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: ../a\n",
 				wantErr: "from",
@@ -852,6 +868,10 @@ func TestGoldenCopy(t *testing.T) {
 				dst := t.TempDir()
 				cfgPath := writeCopyFile(t, dst, "bad.yaml", tc.yaml)
 				code, _, stderr := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dst)
+				if tc.wantErr == "" {
+					assert.Equal(t, runtime.ExitOK, code, "stderr=%s", stderr)
+					return
+				}
 				assert.Equal(t, runtime.ExitUsage, code)
 				assert.Contains(t, stderr, tc.wantErr)
 			})
