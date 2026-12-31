@@ -19,6 +19,7 @@ func TestPackagesCmd(t *testing.T) {
 		setup         func(t *testing.T) (shard.PackagesCmd, string)
 		wantErr       bool
 		wantStdoutAll []string
+		wantStderr    string
 		wantOutputAll []string
 		wantOutputNot []string
 	}{
@@ -58,6 +59,20 @@ func TestPackagesCmd(t *testing.T) {
 				}, ""
 			},
 			wantStdoutAll: []string{"OK: 5 packages across 2 shards"},
+		},
+		{
+			name: "round-robin check prints the real line count",
+			setup: func(t *testing.T) (shard.PackagesCmd, string) {
+				t.Helper()
+				return shard.PackagesCmd{
+					Strategy: "round-robin",
+					Total:    1,
+					Check:    true,
+					Patterns: []string{"./..."},
+					Dir:      setupModule(t),
+				}, ""
+			},
+			wantStdoutAll: []string{"shard 0: 5 packages, 64 LOC\n"},
 		},
 		{
 			name: "round-robin strategy comma separator",
@@ -107,6 +122,17 @@ func TestPackagesCmd(t *testing.T) {
 				}, ""
 			},
 			wantStdoutAll: []string{".\n"},
+		},
+		{
+			name: "more shards than packages warns about the empty shard",
+			setup: func(t *testing.T) (shard.PackagesCmd, string) {
+				t.Helper()
+				dir := setupModule(t)
+				return shard.PackagesCmd{Total: 9, Index: 8, Dir: dir, Patterns: []string{"./..."}},
+					filepath.Join(dir, "gh.out")
+			},
+			wantStderr:    "::warning::shard 8 of 9 has no packages",
+			wantOutputAll: []string{"count=0"},
 		},
 		{
 			name: "rejects zero total",
@@ -167,6 +193,19 @@ func TestPackagesCmd(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "single package loc strategy counts file without trailing newline",
+			setup: func(t *testing.T) (shard.PackagesCmd, string) {
+				t.Helper()
+				dir := t.TempDir()
+				writeFile(t, dir, "go.mod", "module example.com/single\n\ngo 1.24\n")
+				writeFile(t, dir, "a.go", "package single\nfunc A() {}")
+				writeFile(t, dir, "empty.go", "")
+				return shard.PackagesCmd{Strategy: "loc", Total: 1, Index: 0, Dir: dir, Check: true}, ""
+			},
+			// a.go is one newline-ended line and one unterminated line; empty.go has none.
+			wantStdoutAll: []string{"shard 0: 1 packages, 2 LOC\n"},
+		},
 	}
 
 	for _, tc := range tests {
@@ -174,13 +213,14 @@ func TestPackagesCmd(t *testing.T) {
 			t.Parallel()
 
 			cmd, outPath := tc.setup(t)
-			rt, stdout, _ := makeRT(outPath)
+			rt, stdout, stderr := makeRT(outPath)
 			err := cmd.Run(rt)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
+			assert.Contains(t, stderr.String(), tc.wantStderr)
 			for _, want := range tc.wantStdoutAll {
 				assert.Contains(t, stdout.String(), want)
 			}

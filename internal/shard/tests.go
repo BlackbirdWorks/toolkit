@@ -1,6 +1,7 @@
 package shard
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -11,12 +12,17 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
+
+// maxConcurrentReads bounds the test files open at once, so that a low descriptor limit is not exhausted.
+const maxConcurrentReads = 8
 
 // TestsCmd discovers top-level Test* functions via Go AST and emits a round-robin -run regex.
 type TestsCmd struct {
@@ -79,6 +85,9 @@ func (c *TestsCmd) Run(rt *runtime.Runtime) error {
 		pattern = "^(" + strings.Join(selected, "|") + ")$"
 	}
 	_, _ = fmt.Fprintln(rt.Stdout, pattern)
+	if len(selected) == 0 {
+		gha.WarningAnnotation(rt.Stderr, fmt.Sprintf("shard %d of %d has no selected tests", c.Index, c.Total))
+	}
 	return gha.WriteOutputs(rt.OutputPath(), map[string]string{
 		"pattern": pattern,
 		"count":   fmt.Sprintf("%d", len(selected)),
@@ -97,18 +106,61 @@ func parseTagSet(tags string) map[string]bool {
 }
 
 func discoverTests(baseDir string, rawPaths []string, tagSet map[string]bool, exclRe *regexp.Regexp) ([]string, error) {
-	seen := make(map[string]struct{})
-	fset := token.NewFileSet()
-
+	var files []string
 	for _, raw := range rawPaths {
 		recursive := strings.HasSuffix(raw, "/...")
 		target := strings.TrimSuffix(raw, "/...")
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(baseDir, filepath.FromSlash(target))
 		}
-		err := scanTestPath(fset, target, recursive, tagSet, exclRe, seen)
+		collected, err := collectTestFiles(target, recursive)
 		if err != nil {
 			return nil, err
+		}
+		files = append(files, collected...)
+	}
+
+	type fileResult struct {
+		names []string
+		err   error
+	}
+	results := make([]fileResult, len(files))
+	parseOne := func(i int) {
+		fset := token.NewFileSet()
+		names, err := parseTestFileNames(fset, files[i], tagSet, exclRe)
+		results[i] = fileResult{names: names, err: err}
+	}
+	if len(files) <= 1 {
+		for i := range files {
+			parseOne(i)
+		}
+	} else {
+		workers := min(len(files), maxConcurrentReads, max(1, goruntime.GOMAXPROCS(0)))
+		jobs := make(chan int, len(files))
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					parseOne(i)
+				}
+			}()
+		}
+		for i := range files {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
+
+	seen := make(map[string]struct{}, len(files)*2)
+	for _, r := range results {
+		if r.err != nil {
+			return nil, r.err
+		}
+		for _, name := range r.names {
+			seen[name] = struct{}{}
 		}
 	}
 
@@ -120,31 +172,24 @@ func discoverTests(baseDir string, rawPaths []string, tagSet map[string]bool, ex
 	return tests, nil
 }
 
-func scanTestPath(
-	fset *token.FileSet,
-	target string,
-	recursive bool,
-	tagSet map[string]bool,
-	exclRe *regexp.Regexp,
-	seen map[string]struct{},
-) error {
+func collectTestFiles(target string, recursive bool) ([]string, error) {
 	if !recursive {
 		entries, err := os.ReadDir(target)
 		if err != nil {
-			return fmt.Errorf("read test dir %s: %w", target, err)
+			return nil, fmt.Errorf("read test dir %s: %w", target, err)
 		}
+		var out []string
 		for _, e := range entries {
 			if e.IsDir() || !strings.HasSuffix(e.Name(), "_test.go") {
 				continue
 			}
-			if err := parseTestFile(fset, filepath.Join(target, e.Name()), tagSet, exclRe, seen); err != nil {
-				return err
-			}
+			out = append(out, filepath.Join(target, e.Name()))
 		}
-		return nil
+		return out, nil
 	}
 
-	return filepath.WalkDir(target, func(p string, d fs.DirEntry, wErr error) error {
+	var out []string
+	err := filepath.WalkDir(target, func(p string, d fs.DirEntry, wErr error) error {
 		if wErr != nil {
 			return wErr
 		}
@@ -160,28 +205,30 @@ func scanTestPath(
 		if !strings.HasSuffix(d.Name(), "_test.go") {
 			return nil
 		}
-		return parseTestFile(fset, p, tagSet, exclRe, seen)
+		out = append(out, p)
+		return nil
 	})
+	return out, err
 }
 
-func parseTestFile(
+func parseTestFileNames(
 	fset *token.FileSet,
 	filePath string,
 	tagSet map[string]bool,
 	exclRe *regexp.Regexp,
-	seen map[string]struct{},
-) error {
+) ([]string, error) {
 	src, err := os.ReadFile(filePath)
 	if err != nil {
-		return fmt.Errorf("read %s: %w", filePath, err)
+		return nil, fmt.Errorf("read %s: %w", filePath, err)
 	}
 	if !matchesBuildTags(src, tagSet) {
-		return nil
+		return nil, nil
 	}
 	file, err := parser.ParseFile(fset, filePath, src, 0)
 	if err != nil {
-		return fmt.Errorf("parse %s: %w", filePath, err)
+		return nil, fmt.Errorf("parse %s: %w", filePath, err)
 	}
+	var names []string
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
 		if !ok || fn.Recv != nil {
@@ -197,15 +244,17 @@ func parseTestFile(
 		if exclRe != nil && exclRe.MatchString(name) {
 			continue
 		}
-		seen[name] = struct{}{}
+		names = append(names, name)
 	}
-	return nil
+	return names, nil
 }
 
 func matchesBuildTags(src []byte, tagSet map[string]bool) bool {
-	lines := strings.Split(string(src), "\n")
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
+	rest := src
+	for len(rest) > 0 {
+		line, after, hasNL := bytes.Cut(rest, []byte{'\n'})
+		rest = after
+		trimmed := strings.TrimSpace(string(line))
 		if strings.HasPrefix(trimmed, "package ") {
 			break
 		}
@@ -218,6 +267,9 @@ func matchesBuildTags(src []byte, tagSet map[string]bool) bool {
 				return expr.Eval(func(string) bool { return false })
 			}
 			return expr.Eval(func(tag string) bool { return tagSet[tag] })
+		}
+		if !hasNL {
+			break
 		}
 	}
 	return true

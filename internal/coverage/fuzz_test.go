@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 
@@ -59,19 +60,53 @@ func FuzzParseAndWriteLCOV(f *testing.F) {
 	})
 }
 
-func FuzzToRepoPath(f *testing.F) {
-	f.Add("example.com/mod/pkg/file.go", "example.com/mod", "sub")
-	f.Add("./local/file.go", "example.com/mod", ".")
-	f.Add("example.com/other/file.go", "example.com/mod", "")
-	f.Add("", "", "")
-
-	f.Fuzz(func(t *testing.T, importFile, modPath, dir string) {
-		mods := map[string]string{modPath: dir}
-		got, ok := coverage.ToRepoPath(importFile, mods)
-		if ok && strings.HasPrefix(importFile, "./") {
-			if got != strings.TrimPrefix(importFile, "./") {
-				t.Fatalf("unexpected relative path %q for %q", got, importFile)
+func refToRepoPath(importFile string, mods map[string]string) (string, bool) {
+	if strings.HasPrefix(importFile, "./") {
+		return strings.TrimPrefix(importFile, "./"), true
+	}
+	keys := make([]string, 0, len(mods))
+	for mp := range mods {
+		if mp != "" {
+			keys = append(keys, mp)
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) > len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	for _, mp := range keys {
+		if importFile == mp || strings.HasPrefix(importFile, mp+"/") {
+			rel := strings.TrimPrefix(strings.TrimPrefix(importFile, mp), "/")
+			dir := mods[mp]
+			if dir == "." || dir == "" {
+				return rel, true
 			}
+			return dir + "/" + rel, true
+		}
+	}
+	return "", false
+}
+
+func FuzzToRepoPath(f *testing.F) {
+	f.Add("example.com/mod/sub/pkg/file.go", "example.com/mod", ".", "example.com/mod/sub", "nested")
+	f.Add("example.com/mod/sub/pkg/file.go", "example.com/mod/sub", "nested", "example.com/mod", ".")
+	f.Add("example.com/mod/pkg/file.go", "example.com/mod", "sub", "", "")
+	f.Add("example.com/mod2/file.go", "example.com/mod", ".", "example.com/other", "other")
+	f.Add("./local/file.go", "example.com/mod", ".", "", "")
+	f.Add("example.com/mod", "example.com/mod", "sub", "", "")
+	f.Add("", "", "", "", "")
+
+	f.Fuzz(func(t *testing.T, importFile, mod1, dir1, mod2, dir2 string) {
+		mods := map[string]string{mod1: dir1}
+		if mod2 != mod1 {
+			mods[mod2] = dir2
+		}
+		got, ok := coverage.ToRepoPath(importFile, mods)
+		want, wantOK := refToRepoPath(importFile, mods)
+		if got != want || ok != wantOK {
+			t.Fatalf("ToRepoPath(%q, %v) = (%q, %v), want (%q, %v)", importFile, mods, got, ok, want, wantOK)
 		}
 	})
 }

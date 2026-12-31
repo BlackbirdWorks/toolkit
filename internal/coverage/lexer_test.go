@@ -24,6 +24,16 @@ func TestCodeLines(t *testing.T) {
 		{name: "standard Go file skips comments and blanks", content: goA, want: []int{1, 3, 4, 6, 7}},
 		{name: "raw strings and block comments", content: goRaw, want: []int{1, 3, 4, 5, 10}},
 		{name: "string and rune literals containing comment markers", content: "var b = \"/*\" // x\nvar c = '/'\nvar d = \"a\\\"/*\"\n", want: []int{1, 2, 3}},
+		{
+			name:    "a line directive may number lines far beyond the file",
+			content: "package p\n//line gram.y:300000000\nvar a = 1\n\nvar b = `x\ny`\n//line gram.y:2\nvar c = 2\n",
+			want:    []int{1, 2, 300000000, 300000002, 300000003},
+		},
+		{
+			name:    "every line of a multi-line raw string is code",
+			content: "package p\n\nvar a = `one\ntwo\n\nfour\nfive` // end\n\nvar b = 1\n",
+			want:    []int{1, 3, 4, 5, 6, 7, 9},
+		},
 		{name: "missing file returns error", missing: true, wantErr: true},
 	}
 

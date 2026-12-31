@@ -1,6 +1,7 @@
 package shard_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,7 @@ func TestTestsCmd(t *testing.T) {
 		wantPattern   string
 		wantCount     string
 		wantStdoutAll []string
+		wantStderr    string
 		wantStdoutNot []string
 	}{
 		{
@@ -50,8 +52,23 @@ func TestTestsCmd(t *testing.T) {
 				dir := setupModule(t)
 				return shard.TestsCmd{Paths: []string{"./cmd/app"}, Index: 1, Total: 2, Dir: dir}, filepath.Join(dir, "gh.out")
 			},
+			wantStderr:  "::warning::shard 1 of 2 has no selected tests\n",
 			wantPattern: "^$",
 			wantCount:   "0",
+		},
+		{
+			name: "more files than the read bound give the sequential answer",
+			setup: func(t *testing.T) (shard.TestsCmd, string) {
+				t.Helper()
+				dir := t.TempDir()
+				for i := range 40 {
+					writeFile(t, dir, fmt.Sprintf("f%02d_test.go", i),
+						fmt.Sprintf("package p\nimport \"testing\"\nfunc TestN%02d(t *testing.T) {}\n", i))
+				}
+				return shard.TestsCmd{Paths: []string{"."}, Index: 1, Total: 8, Dir: dir}, filepath.Join(dir, "gh.out")
+			},
+			wantPattern: "^(TestN01|TestN09|TestN17|TestN25|TestN33)$",
+			wantCount:   "5",
 		},
 		{
 			name: "scans legacy plus-build tags and ignores invalid Test signatures",
@@ -129,13 +146,14 @@ func TestTestsCmd(t *testing.T) {
 			t.Parallel()
 
 			cmd, outPath := tc.setup(t)
-			rt, stdout, _ := makeRT(outPath)
+			rt, stdout, stderr := makeRT(outPath)
 			err := cmd.Run(rt)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
+			assert.Contains(t, stderr.String(), tc.wantStderr)
 			if tc.wantPattern != "" {
 				assert.Equal(t, tc.wantPattern, strings.TrimSpace(stdout.String()))
 				if outPath != "" {

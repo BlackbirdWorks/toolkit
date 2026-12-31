@@ -227,8 +227,7 @@ func ReadLCOVFiles(paths []string) (map[string]map[int]uint64, error) {
 	return merged, nil
 }
 
-func parseASCIIUint(b []byte) (uint64, bool) {
-	b = bytes.TrimSpace(b)
+func parseASCIIUintDigits(b []byte) (uint64, bool) {
 	if len(b) == 0 {
 		return 0, false
 	}
@@ -246,6 +245,10 @@ func parseASCIIUint(b []byte) (uint64, bool) {
 	return v, true
 }
 
+func parseASCIIUint(b []byte) (uint64, bool) {
+	return parseASCIIUintDigits(bytes.TrimSpace(b))
+}
+
 func parseASCIILineNum(b []byte) (int, bool) {
 	b = bytes.TrimSpace(b)
 	if len(b) == 0 {
@@ -259,7 +262,7 @@ func parseASCIILineNum(b []byte) (int, bool) {
 		neg = true
 		b = b[1:]
 	}
-	v, ok := parseASCIIUint(b)
+	v, ok := parseASCIIUintDigits(b)
 	if !ok || v > math.MaxInt {
 		return 0, false
 	}

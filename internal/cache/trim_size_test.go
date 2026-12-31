@@ -5,6 +5,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -34,6 +35,9 @@ func TestTrimIfLow(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.minFreeGB > 0 && goruntime.GOOS == "windows" {
+				t.Skip("freeDiskBytes is not implemented on Windows")
+			}
 			dir := t.TempDir()
 			entry := filepath.Join(dir, "entry")
 			require.NoError(t, os.WriteFile(entry, []byte("x"), 0o644))

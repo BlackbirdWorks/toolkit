@@ -196,17 +196,22 @@ func runGoFuzzDir(rt *runtime.Runtime, goCmd, modDir, modLabel, pkgDir, fuzzTime
 			names = append(names, line)
 		}
 	}
+	var errs []error
 	for _, name := range names {
+		if rt.Ctx.Err() != nil {
+			errs = append(errs, rt.Ctx.Err())
+			break
+		}
 		_, _ = fmt.Fprintf(rt.Stdout, "-> %s %s %s (%s)\n", modLabel, pkgDir, name, fuzzTime)
 		runCmd := proc.Command(rt.Ctx, goCmd, "test", "-run=^$", "-fuzz=^"+name+"$", "-fuzztime="+fuzzTime, pkgDir)
 		runCmd.Dir = modDir
 		runCmd.Stdout = rt.Stdout
 		runCmd.Stderr = rt.Stderr
 		if err := runCmd.Run(); err != nil {
-			return fmt.Errorf("fuzz %s %s %s failed: %w", modLabel, pkgDir, name, err)
+			errs = append(errs, fmt.Errorf("fuzz %s %s %s failed: %w", modLabel, pkgDir, name, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func rustToolchainEnv(lookup gha.LookupFunc) []string {

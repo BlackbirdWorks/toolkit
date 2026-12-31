@@ -1,0 +1,91 @@
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: "Bounded -fuzztime per fuzz target"
+        type: choice
+        options:
+          - "10s"
+          - "15s"
+          - "30s"
+          - "1m"
+        default: "15s"
+
+permissions: {}
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - id: plan
+        name: Discover Go fuzz packages
+        uses: $/actions/fuzz-plan
+        with:
+          version: source
+          lang: go
+
+  fuzz:
+    name: fuzz (${{ matrix.dir }})
+    needs: [plan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install toolkit from source
+        uses: $/actions/setup
+        with:
+          version: source
+      - name: Run fuzz targets in package
+        env:
+          FUZZ_MODULE: ${{ matrix.module }}
+          FUZZ_DIR: ${{ matrix.dir }}
+          FUZZ_TIME: ${{ inputs.fuzztime || '15s' }}
+        run: toolkit fuzz run --lang go --module "$FUZZ_MODULE" --target-dir "$FUZZ_DIR" --fuzztime "$FUZZ_TIME"
+      - name: Upload fuzz crasher corpus
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashers-${{ strategy.job-index }}
+          path: "**/testdata/fuzz/**"
+          if-no-files-found: ignore
+          retention-days: 14

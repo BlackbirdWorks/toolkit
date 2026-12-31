@@ -5,11 +5,14 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"go.yaml.in/yaml/v3"
 
@@ -66,7 +69,8 @@ func (c *PackagesCmd) Run(rt *runtime.Runtime) error {
 	if err != nil {
 		return fmt.Errorf("resolve dir %s: %w", c.Dir, err)
 	}
-	pkgs, err := listPackages(rt, dirAbs, tags, c.Patterns)
+	// --check prints the lines of each shard whatever the strategy, so it counts them too.
+	pkgs, err := listPackages(rt, dirAbs, tags, c.Patterns, c.Strategy == "loc" || c.Check)
 	if err != nil {
 		return err
 	}
@@ -83,6 +87,12 @@ func (c *PackagesCmd) Run(rt *runtime.Runtime) error {
 
 	if joined != "" {
 		_, _ = fmt.Fprintln(rt.Stdout, joined)
+	}
+
+	if len(items) == 0 {
+		// go test with no package tests only the current folder and can pass, so say so.
+		gha.WarningAnnotation(rt.Stderr, fmt.Sprintf(
+			"shard %d of %d has no packages: skip the tests when count is 0", c.Index, c.Total))
 	}
 
 	outputs := map[string]string{
@@ -115,7 +125,7 @@ func readGolangciBuildTags(cfgPath string) (string, error) {
 	return strings.Join(cfg.Run.BuildTags, ","), nil
 }
 
-func listPackages(rt *runtime.Runtime, dirAbs, tags string, patterns []string) ([]pkgEntry, error) {
+func listPackages(rt *runtime.Runtime, dirAbs, tags string, patterns []string, needLOC bool) ([]pkgEntry, error) {
 	args := []string{"list", "-e"}
 	if tags != "" {
 		args = append(args, "-tags="+tags)
@@ -153,11 +163,12 @@ func listPackages(rt *runtime.Runtime, dirAbs, tags string, patterns []string) (
 		} else if !strings.HasPrefix(rel, "./") && !strings.HasPrefix(rel, "../") {
 			rel = "./" + rel
 		}
-		loc, err := countGoLOC(pkgDir)
-		if err != nil {
+		pkgs = append(pkgs, pkgEntry{importPath: imp, dir: pkgDir, rel: rel})
+	}
+	if needLOC && len(pkgs) > 0 {
+		if err := populatePackageLOC(pkgs); err != nil {
 			return nil, err
 		}
-		pkgs = append(pkgs, pkgEntry{importPath: imp, dir: pkgDir, rel: rel, loc: loc})
 	}
 	sort.Slice(pkgs, func(i, j int) bool {
 		return pkgs[i].importPath < pkgs[j].importPath
@@ -165,7 +176,49 @@ func listPackages(rt *runtime.Runtime, dirAbs, tags string, patterns []string) (
 	return pkgs, nil
 }
 
-func countGoLOC(dir string) (int, error) {
+func populatePackageLOC(pkgs []pkgEntry) error {
+	if len(pkgs) == 1 {
+		buf := make([]byte, 32*1024)
+		loc, err := countGoLOCWithBuf(pkgs[0].dir, buf)
+		if err != nil {
+			return err
+		}
+		pkgs[0].loc = loc
+		return nil
+	}
+	errs := make([]error, len(pkgs))
+	workers := min(len(pkgs), max(1, goruntime.GOMAXPROCS(0)))
+	jobs := make(chan int, len(pkgs))
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			buf := make([]byte, 32*1024)
+			for i := range jobs {
+				loc, err := countGoLOCWithBuf(pkgs[i].dir, buf)
+				if err != nil {
+					errs[i] = err
+					continue
+				}
+				pkgs[i].loc = loc
+			}
+		}()
+	}
+	for i := range pkgs {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func countGoLOCWithBuf(dir string, buf []byte) (int, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return 0, fmt.Errorf("read dir %s: %w", dir, err)
@@ -179,16 +232,37 @@ func countGoLOC(dir string) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for sc.Scan() {
-			total++
-		}
-		scanErr := sc.Err()
+		n, cErr := countLines(f, buf)
 		_ = f.Close()
-		if scanErr != nil {
-			return 0, scanErr
+		if cErr != nil {
+			return 0, cErr
 		}
+		total += n
+	}
+	return total, nil
+}
+
+func countLines(r io.Reader, buf []byte) (int, error) {
+	total := 0
+	sawBytes := false
+	lastByte := byte('\n')
+	for {
+		n, err := r.Read(buf)
+		if n > 0 {
+			sawBytes = true
+			chunk := buf[:n]
+			total += bytes.Count(chunk, []byte{'\n'})
+			lastByte = chunk[n-1]
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	if sawBytes && lastByte != '\n' {
+		total++
 	}
 	return total, nil
 }

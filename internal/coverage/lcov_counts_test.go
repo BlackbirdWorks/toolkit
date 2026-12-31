@@ -60,6 +60,16 @@ func TestLCOVMergeCounts(t *testing.T) {
 			inputs:  []string{"SF:a.rs\nDA:1,-1\nend_of_record\n"},
 			wantErr: "invalid DA values",
 		},
+		{
+			name:    "space after plus sign in DA line number is an error",
+			inputs:  []string{"SF:a.rs\nDA:+ 5,1\nend_of_record\n"},
+			wantErr: "invalid DA values",
+		},
+		{
+			name:    "space after minus sign in DA line number is an error",
+			inputs:  []string{"SF:a.rs\nDA:- 0,1\nend_of_record\n"},
+			wantErr: "invalid DA values",
+		},
 	}
 
 	for _, tt := range tests {

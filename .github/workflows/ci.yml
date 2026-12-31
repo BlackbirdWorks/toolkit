@@ -130,10 +130,88 @@ jobs:
         with:
           advanced-security: false
 
+  actions-smoke:
+    name: actions-smoke (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - id: go-env
+        name: Smoke test setup-go-env action
+        uses: $/actions/setup-go-env
+        with:
+          version: source
+          cache: "true"
+          cache-prefix: actions-smoke
+          cache-restore-only: "true"
+          cache-lint: "true"
+          cache-mod: "true"
+      - name: Verify setup-go-env outputs and prepare trim fixture
+        env:
+          OUT_GOCACHE: ${{ steps.go-env.outputs.gocache }}
+          OUT_LINT_CACHE: ${{ steps.go-env.outputs.golangci-lint-cache }}
+          OUT_GOTMPDIR: ${{ steps.go-env.outputs.gotmpdir }}
+          OUT_CACHE_DAY: ${{ steps.go-env.outputs.cache-day }}
+        run: |
+          test -n "$OUT_GOCACHE"
+          test -n "$OUT_LINT_CACHE"
+          test -n "$OUT_GOTMPDIR"
+          test -n "$OUT_CACHE_DAY"
+          test "$GOCACHE" = "$OUT_GOCACHE"
+          test "$GOLANGCI_LINT_CACHE" = "$OUT_LINT_CACHE"
+          test "$GOTMPDIR" = "$OUT_GOTMPDIR"
+          mkdir -p "$RUNNER_TEMP/trim-smoke"
+          echo "stale" > "$RUNNER_TEMP/trim-smoke/stale-entry"
+      - name: Smoke test go-cache-trim action
+        uses: $/actions/go-cache-trim
+        with:
+          version: source
+          dir: ${{ runner.temp }}/trim-smoke
+          if-low: "false"
+          minutes: "0"
+      - name: Verify go-cache-trim deleted stale entry
+        run: test ! -e "$RUNNER_TEMP/trim-smoke/stale-entry"
+
+  test-windows:
+    name: test-windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      # Remaining packages spawn #!/bin/sh stubs in tests and are covered by the Linux test job.
+      - name: Vet and test Windows-compatible packages
+        run: |
+          go vet ./...
+          go test -count=1 ./internal/cache ./internal/ciok ./internal/coverage ./internal/dependabot ./internal/gha ./internal/ghapi ./internal/golden ./internal/proc ./internal/runtime ./internal/secretscan ./internal/shard
+
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [build, test, tidy, check, zizmor]
+    needs: [build, test, tidy, check, zizmor, actions-smoke, test-windows]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

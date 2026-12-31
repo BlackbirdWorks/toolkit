@@ -662,4 +662,38 @@ func TestCorpusMergeAndToolchainEnv(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, stdout.String(), "TC=nightly-2026-01-01")
 	})
+
+	t.Run("go fuzz continues remaining targets after a failure", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		logFile := filepath.Join(dir, "ran.log")
+		fakeGo := writeFakeScript(t, dir, "fake-go", `
+for arg in "$@"; do
+  if [ "$arg" = "-list" ]; then
+    printf "FuzzFirst\nFuzzSecond\n"
+    exit 0
+  fi
+done
+echo "$*" >> "`+logFile+`"
+case "$*" in
+  *FuzzFirst*) exit 1 ;;
+  *) exit 0 ;;
+esac
+`)
+		rt, _ := makeRT("")
+		err := (&fuzz.RunCmd{
+			Lang:      "go",
+			Module:    ".",
+			TargetDir: "./pkg",
+			FuzzTime:  "1s",
+			GoCmd:     fakeGo,
+			Dir:       dir,
+		}).Run(rt)
+		require.ErrorContains(t, err, "FuzzFirst")
+		ran, rErr := os.ReadFile(logFile)
+		require.NoError(t, rErr)
+		assert.Contains(t, string(ran), "FuzzFirst")
+		assert.Contains(t, string(ran), "FuzzSecond")
+	})
 }

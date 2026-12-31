@@ -56,7 +56,7 @@ To build from source instead of downloading a release binary, pass `version: sou
 | Releases | `release plan\|preflight\|publish\|verify-files\|verify-images\|prune` | Semver/fixed-major planning, draft publishing, cosign & attestation verification, image tagging |
 | Checks | `check gosum\|changes\|dockerfiles\|action-pins\|sbom\|sarif-normalize` | Verifies `go.sum`, pinned SHAs, exact SPDX SBOMs, Dockerfiles, and SARIF output |
 | Docker & Cache | `docker pull\|platform-digest\|verify-image\|verify-archives`, `cache trim\|cleanup` | Container pulling, verification, and CI cache cleanup |
-| Golden | `golden manifest\|drift\|refresh` | Checks a golden fixture manifest against the tracked files and recorders |
+| Golden | `golden manifest\|drift\|refresh\|copy` | Checks manifests, runs recorders, and copies pinned source files with SHA-256 manifests |
 | Benchmarks | `bench compare\|proving\|train` | Relay comparison harness, interleaved before/after proving runs, and PGO training workload |
 | GitHub | `github pr-comment\|issue-sync\|setup-go-env\|drift` | Sticky PR comments, tracking issue sync, Go temp/cache setup, and drift PRs |
 | Runner | `tool install`, `runner swap\|free-disk`, `dependabot safe` | Checksum-verified tool installs, runner disk/swap setup, Dependabot checks |
@@ -166,6 +166,8 @@ go vet ./...
 go test -race -shuffle=on -count=1 -covermode=atomic -coverprofile=coverage.out ./...
 go run ./cmd/toolkit coverage report coverage.out --min-line 90
 ```
+
+PR CI runs fuzz target seeds via `go test`. `.github/workflows/fuzz.yml` runs every `Fuzz*` target with a bounded `-fuzztime` (default `15s`) weekly and on manual dispatch.
 
 Contributor guidelines live in [AGENTS.md](AGENTS.md).
 

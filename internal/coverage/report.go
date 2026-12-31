@@ -8,8 +8,10 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
@@ -360,46 +362,93 @@ func collectFileStats(
 	}
 	sort.Strings(files)
 
-	stats := make(map[string]*fileStat)
 	excludedCount := 0
-	var missing, unlistedGen []string
-
+	work := make([]string, 0, len(files))
 	for _, rel := range files {
 		if matchesAny(excl, rel) {
 			excludedCount++
 			continue
 		}
+		work = append(work, rel)
+	}
+
+	type fileResult struct {
+		stat    *fileStat
+		missing bool
+		isGen   bool
+		err     error
+	}
+	results := make([]fileResult, len(work))
+	checkGen := checkGenerated && !noExclude
+	processOne := func(i int) {
+		rel := work[i]
 		full := filepath.Join(root, filepath.FromSlash(rel))
-		if checkGenerated && !noExclude {
-			gen, err := IsGenerated(full)
-			if err != nil && !errors.Is(err, os.ErrNotExist) {
-				return nil, 0, nil, nil, err
-			}
-			if gen {
-				unlistedGen = append(unlistedGen, rel)
-			}
-		}
-		code, err := CodeLines(full)
+		code, isGen, err := scanGoFile(full, checkGen)
 		if errors.Is(err, os.ErrNotExist) {
-			missing = append(missing, rel)
-			continue
+			results[i] = fileResult{missing: true}
+			return
 		}
 		if err != nil {
-			return nil, 0, nil, nil, fmt.Errorf("scan code lines in %s: %w", rel, err)
+			results[i] = fileResult{err: fmt.Errorf("scan code lines in %s: %w", rel, err)}
+			return
 		}
-		fs := &fileStat{hits: make(map[int]int64)}
-		for _, bc := range blocksByFile[rel] {
+		blocks := blocksByFile[rel]
+		fs := &fileStat{hits: make(map[int]int64, min(len(code.dense), max(1, len(blocks)*4)))}
+		for _, bc := range blocks {
 			fs.stmtsTotal += bc.blk.NumStmts
 			if bc.count > 0 {
 				fs.stmtsCovered += bc.blk.NumStmts
 			}
-			for ln := bc.blk.StartLine; ln <= bc.blk.EndLine; ln++ {
-				if _, ok := code[ln]; ok {
+			end := min(bc.blk.EndLine, code.last)
+			start := max(1, bc.blk.StartLine)
+			for ln := start; ln <= end; ln++ {
+				if code.has(ln) {
 					fs.hits[ln] += bc.count
 				}
 			}
 		}
-		stats[rel] = fs
+		results[i] = fileResult{stat: fs, isGen: isGen}
+	}
+
+	if len(work) <= 1 {
+		for i := range work {
+			processOne(i)
+		}
+	} else {
+		workers := min(len(work), max(1, goruntime.GOMAXPROCS(0)))
+		jobs := make(chan int, len(work))
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					processOne(i)
+				}
+			}()
+		}
+		for i := range work {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
+
+	stats := make(map[string]*fileStat, len(work))
+	var missing, unlistedGen []string
+	for i, rel := range work {
+		r := results[i]
+		if r.err != nil {
+			return nil, 0, nil, nil, r.err
+		}
+		if r.isGen {
+			unlistedGen = append(unlistedGen, rel)
+		}
+		if r.missing {
+			missing = append(missing, rel)
+			continue
+		}
+		stats[rel] = r.stat
 	}
 	return stats, excludedCount, missing, unlistedGen, nil
 }

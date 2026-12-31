@@ -123,6 +123,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit golden manifest` | `semaffore/tools/golden/manifest.py` (every tracked fixture is named by one manifest entry, every entry names a file and an existing recorder; with `--compared`, the recorded files are the compared ones) |
 | `toolkit golden drift` | `semaffore/tools/golden/drift.sh` (run the recorders of the config, compare each fixture with the tree, report per file, then check the manifest; `--ref`, `--only`, `--json`). `differential.sh` is a second config of the same command |
 | `toolkit golden refresh` | `drift.sh --record` and the run step of `bootstrap/refresh.sh` (the same run, writing the fixtures that differ) |
+| `toolkit golden copy` | `semaffore/tools/golden/live/scenario_copy` (formerly `provider_tests/copy.sh`; copy tracked regular files from a clean source checkout, apply replacements including `findBase64`, stage every file before renaming any, with the mode git records, `0644` or `0755`, or `--check` a config-ordered SHA-256 `SOURCE.json` manifest) |
 | `toolkit bench compare gen\|up\|relay\|down\|report` | `semaffore/bench/compare/compare.py` (Go vs Rust HTTP-only OFREP comparison harness, equality checks, and `result.md` report) |
 | `toolkit bench proving request\|public\|cluster\|proxy` | `semaffore/bench/compare/proving.py` (interleaved before/after measurements with `/proc` CPU/RSS accounting and in-process delayed proxy) |
 | `toolkit bench train` | `semaffore/bench/compare/train.py` (fixed 10-row PGO training workload with status verification and graceful `SIGTERM` shutdown) |
@@ -179,6 +180,25 @@ commands:
 
 `{root}`, `{work}` (temporary, removed after the run), `{out}` (a new one for each command), `{ref}` and captured names are replaced in steps, copies and `from`. Steps run without a shell, relative to the root unless `dir` says otherwise. A missing final newline is not a difference.
 
+### Golden copy
+
+`golden copy` verifies `source` has a clean git status under `sourceSubdir`, confirms every listed file is a tracked regular blob at `HEAD`, reads and writes strictly inside symlink-confined roots (`os.Root`), aborts without writing if any source fails, and writes `SOURCE.json` with `files` in exact config order. `--source` may be a folder below the top of the checkout; `from` and `sourceSubdir` are relative to it. Every file is first written under a temporary name beside its destination; nothing is replaced unless every write succeeded. They are then renamed one by one, `SOURCE.json` last, so the renames as a whole are not one atomic step. A failed or cancelled write removes the temporary files and leaves the destination as it was. A rename that fails stops the run with a `FAIL` line before `SOURCE.json` is replaced; files renamed before it stay, the old `SOURCE.json` is kept, and the error says how many. Nothing is printed until the renames are over, so a closed stdout cannot stop them, and a cancellation that comes once they have started does not interrupt them. A written file gets the mode git records for its source (`0755` or `0644`, the manifest `0644`); `--check` compares content only, and Windows keeps no executable bit. `targetDir` and `manifest` are relative to `--root`; each entry's `to` (defaulting to `from`) is relative to `targetDir`. No two destinations, the manifest included, may be the same path, differ only by case (Unicode simple case folding, as `strings.EqualFold`) or lie one inside the other; that is a usage error. So is a destination, the manifest included, with a `.git` component, in any case.
+
+```yaml
+repository: BlackbirdWorks/semaphore
+sourceSubdir: openfeature/provider_tests
+targetDir: provider_tests
+manifest: provider_tests/SOURCE.json
+rewritten: every occurrence of the test key is __SCENARIO_API_KEY__
+replacements:
+  - findBase64: YXV0aG9yaXplZF90b2tlbg==
+    replace: __SCENARIO_API_KEY__
+files:
+  - from: bootstrap.yaml
+  - from: ofrep-conformance/testdata/openapi.yaml
+    to: ofrep-document/document.yaml
+```
+
 ## Sharding Semantics
 
 - **Round-robin assignment is 0-based**: item `i` (0-indexed) goes to shard `i % N`. Note that awk-based sharders using `NR % N` are 1-based, so items shift shards when switching.
@@ -187,7 +207,7 @@ commands:
   - `shard packages --strategy loc`: sorted descending by Go LOC, tie-broken ascending by repo-relative path (`rel`), assigned greedily (LPT) to the shard with lowest total LOC, then each shard is sorted ascending by `importPath`.
   - `shard tests`: sorted ascending by function name (`Test*`).
 - **`TestMain` is excluded**: `shard tests` parses the Go AST and matches only top-level `func Test*(t *testing.T)` functions (excluding `TestMain`), unlike `grep '^func Test'`.
-- **Empty shards**: When no test is assigned to a shard, `shard tests` emits `pattern=^$` (never empty string `""`, because `go test -run ''` matches every test) and `count=0`. Callers can inspect `steps.shard.outputs.count != '0'` to skip running `go test`.
+- **Empty shards**: When no test is assigned to a shard, `shard tests` emits `pattern=^$` (never empty string `""`, because `go test -run ''` matches every test) and `count=0`. Callers can inspect `steps.shard.outputs.count != '0'` to skip running `go test`. An empty shard of `shard tests` or `shard packages` still exits 0 and writes a `::warning::` line on stderr. A caller of `shard packages` must check `count`: `go test` with an empty package list tests only the current folder.
 
 ## Composite Actions
 
@@ -240,6 +260,7 @@ Behaviour that differs from earlier releases:
 - A cancelled command that exits 0 makes toolkit exit 1 (`context canceled`); before, the exit code was 137.
 - Output held open by a background process is closed after `--stop-timeout` plus 2 seconds, also without a cancellation, and the command succeeds.
 - `rust pgo adopt` exits 2 when `--prebuilt` is not a directory, or when `--require-outcome success` is given and there is no plain binary. Without `--require-outcome` a missing plain binary is a warning.
+- `go pgo validate` now defaults to `--min-bytes 4096` and `--max-bytes 2097152` (pass `--min-bytes 0` / `--max-bytes 0` to disable bounds for small profiles).
 
 ### Split GoReleaser Build and Publish (Prebuilt Binaries)
 
