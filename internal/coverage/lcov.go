@@ -2,6 +2,7 @@ package coverage
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"io/fs"
@@ -173,9 +174,9 @@ func ReadLCOVFiles(paths []string) (map[string]map[int]uint64, error) {
 		files map[string]map[int]uint64
 		err   error
 	}
-	results := make([]result, len(paths))
 	workers := min(len(paths), max(1, goruntime.GOMAXPROCS(0)))
 	jobs := make(chan int, len(paths))
+	done := make(chan result, workers)
 	var wg sync.WaitGroup
 	wg.Add(workers)
 	for range workers {
@@ -184,7 +185,7 @@ func ReadLCOVFiles(paths []string) (map[string]map[int]uint64, error) {
 			for i := range jobs {
 				local := make(map[string]map[int]uint64)
 				err := parseOneLCOV(paths[i], local)
-				results[i] = result{files: local, err: err}
+				done <- result{files: local, err: err}
 			}
 		}()
 	}
@@ -192,12 +193,19 @@ func ReadLCOVFiles(paths []string) (map[string]map[int]uint64, error) {
 		jobs <- i
 	}
 	close(jobs)
-	wg.Wait()
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
 
 	merged := make(map[string]map[int]uint64)
-	for _, r := range results {
+	var firstErr error
+	for r := range done {
 		if r.err != nil {
-			return nil, r.err
+			if firstErr == nil {
+				firstErr = r.err
+			}
+			continue
 		}
 		for sf, lines := range r.files {
 			dst := merged[sf]
@@ -210,10 +218,36 @@ func ReadLCOVFiles(paths []string) (map[string]map[int]uint64, error) {
 			}
 		}
 	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
 	return merged, nil
 }
 
+func parseASCIIUint(b []byte) (uint64, bool) {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 {
+		return 0, false
+	}
+	var v uint64
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := uint64(c - '0')
+		if v > (math.MaxUint64-d)/10 {
+			return 0, false
+		}
+		v = v*10 + d
+	}
+	return v, true
+}
+
 func parseOneLCOV(p string, files map[string]map[int]uint64) error {
+	lcovEndRecord := []byte("end_of_record")
+	lcovTagSF := []byte("SF")
+	lcovTagDA := []byte("DA")
+
 	f, err := os.Open(p)
 	if err != nil {
 		return fmt.Errorf("open lcov %s: %w", p, err)
@@ -226,21 +260,21 @@ func parseOneLCOV(p string, files map[string]map[int]uint64) error {
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
-		line := strings.TrimSpace(sc.Text())
-		if line == "" {
+		line := bytes.TrimSpace(sc.Bytes())
+		if len(line) == 0 {
 			continue
 		}
-		if line == "end_of_record" {
+		if bytes.Equal(line, lcovEndRecord) {
 			current = nil
 			continue
 		}
-		tag, value, ok := strings.Cut(line, ":")
+		tag, value, ok := bytes.Cut(line, []byte(":"))
 		if !ok {
 			continue
 		}
-		switch tag {
-		case "SF":
-			sf := strings.TrimSpace(value)
+		switch {
+		case bytes.Equal(tag, lcovTagSF):
+			sf := string(bytes.TrimSpace(value))
 			if sf == "" {
 				current = nil
 				continue
@@ -249,20 +283,21 @@ func parseOneLCOV(p string, files map[string]map[int]uint64) error {
 				files[sf] = make(map[int]uint64)
 			}
 			current = files[sf]
-		case "DA":
+		case bytes.Equal(tag, lcovTagDA):
 			if current == nil {
 				continue
 			}
-			lnStr, rest, ok := strings.Cut(value, ",")
+			lnBytes, rest, ok := bytes.Cut(value, []byte(","))
 			if !ok {
-				return fmt.Errorf("parse lcov %s:%d: invalid DA record %q", p, lineNo, line)
+				return fmt.Errorf("parse lcov %s:%d: invalid DA record %q", p, lineNo, string(line))
 			}
-			hitsStr, _, _ := strings.Cut(rest, ",")
-			ln, errLn := strconv.Atoi(strings.TrimSpace(lnStr))
-			hits, errHits := strconv.ParseUint(strings.TrimSpace(hitsStr), 10, 64)
-			if errLn != nil || errHits != nil || ln < 0 {
-				return fmt.Errorf("parse lcov %s:%d: invalid DA values %q", p, lineNo, line)
+			hitsBytes, _, _ := bytes.Cut(rest, []byte(","))
+			lnVal, okLn := parseASCIIUint(lnBytes)
+			hits, okHits := parseASCIIUint(hitsBytes)
+			if !okLn || !okHits || lnVal > math.MaxInt {
+				return fmt.Errorf("parse lcov %s:%d: invalid DA values %q", p, lineNo, string(line))
 			}
+			ln := int(lnVal)
 			current[ln] = addHits(current[ln], hits)
 		}
 	}

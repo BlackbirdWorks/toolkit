@@ -92,20 +92,21 @@ func match(root string, cfg config, m manifest, files []string, out *report) map
 		if e.recorded() && !isFile(under(root, filepath.Join(cfg.Recorders, e.Recorder))) {
 			res.noRecorder = true
 		}
-		if !strings.ContainsRune(e.Path, '*') {
+		switch {
+		case !strings.ContainsRune(e.Path, '*'):
 			for fi, name := range files {
 				if name == e.Path {
 					res.firstHit = fi
 					break
 				}
 			}
-		} else if !strings.Contains(e.Path, "**") {
+		case !strings.Contains(e.Path, "**"):
 			for fi, name := range files {
 				if matchSingleStar(e.Path, name) {
 					addHit(&res, fi)
 				}
 			}
-		} else {
+		default:
 			re := pattern(e.Path)
 			for fi, name := range files {
 				if re.MatchString(name) {

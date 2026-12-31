@@ -133,49 +133,11 @@ func GoSumFile(path string) ([]int, error) {
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
-		if !validGoSumLine(sc.Bytes()) {
+		if !secretscan.ValidGoSumLine(sc.Bytes()) {
 			bad = append(bad, lineNo)
 		}
 	}
 	return bad, sc.Err()
-}
-
-func isASCIIWhitespace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
-}
-
-// validGoSumLine matches `^[^\s]+ v[^\s]+ h1:[A-Za-z0-9+/=]+$` without allocations.
-func validGoSumLine(line []byte) bool {
-	i, n := 0, len(line)
-	if n == 0 || isASCIIWhitespace(line[0]) {
-		return false
-	}
-	for i < n && !isASCIIWhitespace(line[i]) {
-		i++
-	}
-	if i+5 >= n || line[i] != ' ' || line[i+1] != 'v' {
-		return false
-	}
-	i += 2
-	verStart := i
-	for i < n && !isASCIIWhitespace(line[i]) {
-		i++
-	}
-	if i == verStart || i+4 >= n || line[i] != ' ' || line[i+1] != 'h' || line[i+2] != '1' || line[i+3] != ':' {
-		return false
-	}
-	i += 4
-	for ; i < n; i++ {
-		c := line[i]
-		ok := (c >= 'A' && c <= 'Z') ||
-			(c >= 'a' && c <= 'z') ||
-			(c >= '0' && c <= '9') ||
-			c == '+' || c == '/' || c == '='
-		if !ok {
-			return false
-		}
-	}
-	return true
 }
 
 // ChangesCmd computes changed files between two git refs and writes named boolean outputs.

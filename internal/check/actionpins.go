@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	goruntime "runtime"
 	"strings"
 	"sync"
@@ -15,11 +14,6 @@ import (
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
-)
-
-var (
-	sha40Re = regexp.MustCompile(`^[0-9a-fA-F]{40}$`)
-	sha64Re = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
 )
 
 // ActionPinsCmd ensures GitHub Actions `uses:` references are pinned to full commit SHAs.
@@ -40,10 +34,6 @@ func (c *ActionPinsCmd) Run(rt *runtime.Runtime) error {
 			Code: runtime.ExitUsage,
 			Err:  fmt.Errorf("--length must be 40 or 64 (got %d)", c.Length),
 		}
-	}
-	shaRe := sha40Re
-	if c.Length == 64 {
-		shaRe = sha64Re
 	}
 
 	var files []string
@@ -93,7 +83,7 @@ func (c *ActionPinsCmd) Run(rt *runtime.Runtime) error {
 		if err := yaml.Unmarshal(data, &doc); err != nil {
 			return fileResult{err: fmt.Errorf("parse %s: %w", fp, err)}
 		}
-		var refs []usesRef
+		refs := make([]usesRef, 0, 8)
 		appendUsesRefs(&doc, &refs)
 		var msgs []string
 		for _, ref := range refs {
@@ -101,7 +91,7 @@ func (c *ActionPinsCmd) Run(rt *runtime.Runtime) error {
 				continue
 			}
 			_, rev, ok := strings.Cut(ref.value, "@")
-			if ok && shaRe.MatchString(rev) {
+			if ok && isHexOfLen(rev, c.Length) {
 				continue
 			}
 			msgs = append(
@@ -161,6 +151,19 @@ func (c *ActionPinsCmd) Run(rt *runtime.Runtime) error {
 type usesRef struct {
 	line  int
 	value string
+}
+
+func isHexOfLen(s string, want int) bool {
+	if len(s) != want {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') {
+			return false
+		}
+	}
+	return true
 }
 
 func appendUsesRefs(node *yaml.Node, out *[]usesRef) {

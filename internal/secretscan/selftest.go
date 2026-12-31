@@ -218,45 +218,46 @@ func (c *Cmd) test(ctx context.Context) (report, error) {
 func addGoSumChecks(rep *report) {
 	okLine := []byte("golang.org/x/text v0.3.0 h1:g61tztE5qeGQ89tm6NTjjM9VPIm088od1l6aSorWRWg=")
 	badLine := []byte(strings.Join([]string{"pass", "word = ", "sample", "value"}, ""))
-	rep.add("go.sum shape check (valid)", isValidGoSumLine(okLine), "hash line accepted")
-	rep.add("go.sum shape check (invalid)", !isValidGoSumLine(badLine), "non-hash line refused")
+	rep.add("go.sum shape check (valid)", ValidGoSumLine(okLine), "hash line accepted")
+	rep.add("go.sum shape check (invalid)", !ValidGoSumLine(badLine), "non-hash line refused")
 }
 
-func isValidGoSumLine(line []byte) bool {
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
+}
+
+// ValidGoSumLine reports whether line matches `^[^\s]+ v[^\s]+ h1:[A-Za-z0-9+/=]+$` without allocations.
+func ValidGoSumLine(line []byte) bool {
 	i, n := 0, len(line)
-	ws := func(b byte) bool {
-		return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
-	}
-	if n == 0 || ws(line[0]) {
+	if n == 0 || isASCIIWhitespace(line[0]) {
 		return false
 	}
-	for i < n && !ws(line[i]) {
+	for i < n && !isASCIIWhitespace(line[i]) {
 		i++
 	}
 	if i+5 >= n || line[i] != ' ' || line[i+1] != 'v' {
 		return false
 	}
 	i += 2
-	start := i
-	for i < n && !ws(line[i]) {
+	verStart := i
+	for i < n && !isASCIIWhitespace(line[i]) {
 		i++
 	}
-	if i == start || i+4 >= n || line[i] != ' ' || line[i+1] != 'h' || line[i+2] != '1' || line[i+3] != ':' {
+	if i == verStart || i+4 >= n || line[i] != ' ' || line[i+1] != 'h' || line[i+2] != '1' || line[i+3] != ':' {
 		return false
 	}
-	for i += 4; i < n; i++ {
-		if !isBase64Byte(line[i]) {
+	i += 4
+	for ; i < n; i++ {
+		c := line[i]
+		ok := (c >= 'A' && c <= 'Z') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') ||
+			c == '+' || c == '/' || c == '='
+		if !ok {
 			return false
 		}
 	}
 	return true
-}
-
-func isBase64Byte(c byte) bool {
-	return (c >= 'A' && c <= 'Z') ||
-		(c >= 'a' && c <= 'z') ||
-		(c >= '0' && c <= '9') ||
-		c == '+' || c == '/' || c == '='
 }
 
 // scan runs gitleaks over dir. The redacted report holds no secret.

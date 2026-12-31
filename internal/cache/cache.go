@@ -114,32 +114,31 @@ func (c *TrimCmd) Run(rt *runtime.Runtime) error {
 	return nil
 }
 
-func walkSubdirs(root string, fn func(sub string) error) error {
+func walkSubdirs(root string, fn func(path string, entry fs.DirEntry) error) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return err
 	}
-	var dirs []string
+	var dirs []fs.DirEntry
 	for _, e := range entries {
-		p := filepath.Join(root, e.Name())
 		if e.IsDir() {
-			dirs = append(dirs, p)
+			dirs = append(dirs, e)
 			continue
 		}
-		if err := fn(p); err != nil {
+		if err := fn(filepath.Join(root, e.Name()), e); err != nil {
 			return err
 		}
 	}
 	if len(dirs) <= 1 {
 		for _, d := range dirs {
-			if err := fn(d); err != nil {
+			if err := fn(filepath.Join(root, d.Name()), d); err != nil {
 				return err
 			}
 		}
 		return nil
 	}
 	workers := min(len(dirs), max(1, goruntime.GOMAXPROCS(0)))
-	ch := make(chan string)
+	ch := make(chan fs.DirEntry, len(dirs))
 	var (
 		wg       sync.WaitGroup
 		firstErr atomic.Pointer[error]
@@ -152,7 +151,7 @@ func walkSubdirs(root string, fn func(sub string) error) error {
 				if firstErr.Load() != nil {
 					continue
 				}
-				if wErr := fn(d); wErr != nil {
+				if wErr := fn(filepath.Join(root, d.Name()), d); wErr != nil {
 					firstErr.CompareAndSwap(nil, &wErr)
 				}
 			}
@@ -171,25 +170,20 @@ func walkSubdirs(root string, fn func(sub string) error) error {
 
 func dirSizeBytes(root string) (int64, error) {
 	var total atomic.Int64
-	err := walkSubdirs(root, func(target string) error {
-		info, sErr := os.Lstat(target)
-		if sErr != nil {
-			return nil
-		}
-		if !info.IsDir() {
-			total.Add(info.Size())
+	err := walkSubdirs(root, func(target string, entry fs.DirEntry) error {
+		if !entry.IsDir() {
+			if info, sErr := entry.Info(); sErr == nil {
+				total.Add(info.Size())
+			}
 			return nil
 		}
 		var local int64
 		wErr := filepath.WalkDir(target, func(_ string, d fs.DirEntry, e error) error {
-			if e != nil || d.IsDir() {
-				return nil
+			if e == nil && !d.IsDir() {
+				if fi, fiErr := d.Info(); fiErr == nil {
+					local += fi.Size()
+				}
 			}
-			fi, fiErr := d.Info()
-			if fiErr != nil {
-				return nil
-			}
-			local += fi.Size()
 			return nil
 		})
 		total.Add(local)
@@ -211,28 +205,23 @@ func walkTrim(root string, cutoff time.Time) (int64, int64, int64, error) {
 		}
 		*a += sz
 	}
-	err := walkSubdirs(root, func(target string) error {
-		info, sErr := os.Lstat(target)
-		if sErr != nil {
-			return nil
-		}
+	err := walkSubdirs(root, func(target string, entry fs.DirEntry) error {
 		var b, a, r int64
-		if !info.IsDir() {
-			trimFile(target, info, &b, &a, &r)
+		if !entry.IsDir() {
+			if info, sErr := entry.Info(); sErr == nil {
+				trimFile(target, info, &b, &a, &r)
+			}
 			before.Add(b)
 			after.Add(a)
 			removed.Add(r)
 			return nil
 		}
 		wErr := filepath.WalkDir(target, func(p string, d fs.DirEntry, e error) error {
-			if e != nil || d.IsDir() {
-				return nil
+			if e == nil && !d.IsDir() {
+				if fi, fiErr := d.Info(); fiErr == nil {
+					trimFile(p, fi, &b, &a, &r)
+				}
 			}
-			fi, fiErr := d.Info()
-			if fiErr != nil {
-				return nil
-			}
-			trimFile(p, fi, &b, &a, &r)
 			return nil
 		})
 		before.Add(b)

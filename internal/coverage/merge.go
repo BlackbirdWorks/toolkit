@@ -240,15 +240,19 @@ func readProfiles(paths []string, mods map[string]string, strictMode bool) (*blo
 		wg.Wait()
 	}
 
-	estBlocks := 0
+	maxBlocks := 0
 	for i := range parsed {
+		blocks := 0
 		for _, prof := range parsed[i].profiles {
-			estBlocks += len(prof.Blocks)
+			blocks += len(prof.Blocks)
+		}
+		if blocks > maxBlocks {
+			maxBlocks = blocks
 		}
 	}
 	bc := &blockCounts{
-		counts: make(map[Block]int64, estBlocks),
-		keys:   make([]Block, 0, estBlocks),
+		counts: make(map[Block]int64, maxBlocks),
+		keys:   make([]Block, 0, maxBlocks),
 	}
 	for i := range parsed {
 		pf := &parsed[i]
