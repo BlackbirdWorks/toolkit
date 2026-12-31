@@ -1,0 +1,29 @@
+{
+ "kind": "go",
+ "binary_bytes": 1000,
+ "ready_s": 0,
+ "idle_after_load_mib": 1.234,
+ "peak_mib": 2.0,
+ "idle_after_load_cpu_pct": 0.0,
+ "s3_change_s": 3.456,
+ "oom": "false",
+ "load_start": "0.10",
+ "load_end": "0.20",
+ "cases": {
+  "c1": {
+   "rps": 50.0,
+   "p50_ms": 1.5,
+   "p99_ms": 2.5,
+   "codes": {
+    "200": 50
+   },
+   "errors": {
+    "e'q": 1
+   },
+   "valkey_calls": {
+    "get": 3
+   },
+   "load_before": "0.11"
+  }
+ }
+}

@@ -73,7 +73,22 @@ func NotifyContext(
 	}
 }
 
-// Cmd is an exec.Cmd that follows the rule of this package. Start it with Run, Output or CombinedOutput.
+// CleanupContext returns a bounded context detached from parent's cancellation so teardown still
+// runs after a first signal. If parent came from NotifyContext, a second signal cancels it at once.
+func CleanupContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
+	force, ok := parent.Value(forceKey{}).(context.Context)
+	if !ok {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(force, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// Cmd is an exec.Cmd that follows the rule of this package. Start it with Run, Output, CombinedOutput, or Start and Wait.
 type Cmd struct {
 	*exec.Cmd
 
@@ -87,7 +102,10 @@ type Cmd struct {
 
 	ctx context.Context
 	// shared is true when the child is in this process's group (its stdin is a terminal).
-	shared bool
+	shared  bool
+	stop    time.Duration
+	done    chan struct{}
+	watcher sync.WaitGroup
 }
 
 // Command is exec.CommandContext under the rule of this package.
@@ -97,35 +115,39 @@ func Command(ctx context.Context, name string, args ...string) *Cmd {
 	return &Cmd{Cmd: cmd, ctx: ctx}
 }
 
-// Run starts the command and waits for it and for its output. A command that exits successfully while
-// something it left behind still holds its output is a success, unless the context is cancelled before
-// Run is done: then the error is the context's.
-func (c *Cmd) Run() error {
+// Start launches the command in its process group and starts the cancellation escalation watcher.
+// Call Wait to finish the command and release its watcher.
+func (c *Cmd) Start() error {
 	stop := c.StopTimeout
 	if stop <= 0 {
 		stop = DefaultStopTimeout
 	}
+	c.stop = stop
 	if isTerminal(c.Stdin) {
 		c.shared = true
 		shareGroup(c.ctx, c.Cmd)
 	}
 	// exec's own kill of the direct child must come after ours of the group
 	c.WaitDelay = stop + 2*termGrace
-	if err := c.Start(); err != nil {
+	if err := c.Cmd.Start(); err != nil {
 		return err
 	}
 	adopt(c.Cmd)
-	defer release(c.Cmd)
-	done := make(chan struct{})
-	var watcher sync.WaitGroup
-	watcher.Add(1)
+	c.done = make(chan struct{})
+	c.watcher.Add(1)
 	go func() {
-		defer watcher.Done()
-		c.escalate(done, stop)
+		defer c.watcher.Done()
+		c.escalate(c.done, c.stop)
 	}()
-	err := c.Wait()
-	close(done)
-	watcher.Wait()
+	return nil
+}
+
+// Wait waits for a command started with Start to exit, stops the escalation watcher, and reaps its group.
+func (c *Cmd) Wait() error {
+	defer release(c.Cmd)
+	err := c.Cmd.Wait()
+	close(c.done)
+	c.watcher.Wait()
 	// a shared group is this process's own: it is never killed as a whole
 	if !c.shared && (c.Reap || c.ctx.Err() != nil) {
 		kill(c.Cmd)
@@ -138,6 +160,16 @@ func (c *Cmd) Run() error {
 		return c.ctx.Err()
 	}
 	return err
+}
+
+// Run starts the command and waits for it and for its output. A command that exits successfully while
+// something it left behind still holds its output is a success, unless the context is cancelled before
+// Run is done: then the error is the context's.
+func (c *Cmd) Run() error {
+	if err := c.Start(); err != nil {
+		return err
+	}
+	return c.Wait()
 }
 
 // escalate follows the interrupt (sent by exec through Cancel) until the command is done.

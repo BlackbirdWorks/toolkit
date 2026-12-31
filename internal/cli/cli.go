@@ -11,6 +11,7 @@ import (
 
 	"github.com/alecthomas/kong"
 
+	"github.com/blackbirdworks/toolkit/internal/bench"
 	"github.com/blackbirdworks/toolkit/internal/cache"
 	"github.com/blackbirdworks/toolkit/internal/check"
 	"github.com/blackbirdworks/toolkit/internal/ciok"
@@ -98,6 +99,7 @@ type rootCLI struct {
 	Cache      cache.Cmd      `cmd:"" help:"Trim local GOCACHE and clean superseded GitHub Actions caches."`
 	GitHub     ghcmd.Cmd      `cmd:"" help:"GitHub automation helpers (PR comments, issue sync, Go runner env)." name:"github"`
 	Golden     golden.Cmd     `cmd:"" help:"Golden fixture checks."`
+	Bench      bench.Cmd      `cmd:"" help:"Benchmark comparison, proving measurements, and PGO training workload."`
 }
 
 // Main parses args with Kong, dispatches the selected command, and returns a process exit code.

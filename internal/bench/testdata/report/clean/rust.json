@@ -1,0 +1,38 @@
+{
+ "kind": "rust",
+ "binary_bytes": 12000000,
+ "ready_s": 0.123,
+ "idle_after_load_mib": 16.25,
+ "peak_mib": 32.0,
+ "idle_after_load_cpu_pct": 0.05,
+ "s3_change_s": 10.5,
+ "oom": "false",
+ "load_start": "1.25",
+ "load_end": "1.40",
+ "cases": {
+  "a_single_plain": {
+   "rps": 2000.6,
+   "p50_ms": 0.512,
+   "p99_ms": 2.345,
+   "codes": {
+    "200": 40000
+   },
+   "errors": {},
+   "valkey_calls": {},
+   "load_before": "1.26"
+  },
+  "b_single_segment": {
+   "rps": 1000.0,
+   "p50_ms": 1.0,
+   "p99_ms": 4.25,
+   "codes": {
+    "200": 20000
+   },
+   "errors": {},
+   "valkey_calls": {
+    "smismember": 500
+   },
+   "load_before": "1.32"
+  }
+ }
+}

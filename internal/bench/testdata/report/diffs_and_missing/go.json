@@ -1,0 +1,25 @@
+{
+ "kind": "go",
+ "binary_bytes": 10000000,
+ "ready_s": null,
+ "idle_after_load_mib": 0.0,
+ "peak_mib": 10.0,
+ "cases": {
+  "a_case": {
+   "rps": 100.0,
+   "p50_ms": 1.0,
+   "p99_ms": 0.0,
+   "codes": {
+    "200": 100,
+    "500": 2
+   },
+   "errors": {
+    "timeout": 2
+   },
+   "valkey_calls": {
+    "sismember": 10
+   },
+   "load_before": "0.50"
+  }
+ }
+}

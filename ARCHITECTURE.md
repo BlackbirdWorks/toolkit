@@ -121,6 +121,9 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit golden manifest` | `semaffore/tools/golden/manifest.py` (every tracked fixture is named by one manifest entry, every entry names a file and an existing recorder; with `--compared`, the recorded files are the compared ones) |
 | `toolkit golden drift` | `semaffore/tools/golden/drift.sh` (run the recorders of the config, compare each fixture with the tree, report per file, then check the manifest; `--ref`, `--only`, `--json`). `differential.sh` is a second config of the same command |
 | `toolkit golden refresh` | `drift.sh --record` and the run step of `bootstrap/refresh.sh` (the same run, writing the fixtures that differ) |
+| `toolkit bench compare gen\|up\|relay\|down\|report` | `semaffore/bench/compare/compare.py` (Go vs Rust HTTP-only OFREP comparison harness, equality checks, and `result.md` report) |
+| `toolkit bench proving request\|public\|cluster\|proxy` | `semaffore/bench/compare/proving.py` (interleaved before/after measurements with `/proc` CPU/RSS accounting and in-process delayed proxy) |
+| `toolkit bench train` | `semaffore/bench/compare/train.py` (fixed 10-row PGO training workload with status verification and graceful `SIGTERM` shutdown) |
 
 ### Configs of the CI test commands
 
