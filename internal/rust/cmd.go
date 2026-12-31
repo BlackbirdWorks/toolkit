@@ -16,6 +16,7 @@ type Cmd struct {
 	Coverage       CoverageCmd               `cmd:"" help:"Merge and report LCOV coverage profiles (cargo llvm-cov)."`
 	ExportBinaries release.ExportBinariesCmd `cmd:"" help:"Copy GoReleaser-built binaries into <out>/<triple>/<name>." name:"export-binaries"`
 	ImportBinary   release.ImportBinaryCmd   `cmd:"" help:"Place a prebuilt binary into target/<triple>/release/<name> for GoReleaser." name:"import-binary"`
+	Auditable      AuditableCmd              `cmd:"" help:"Run cargo auditable for a release tool that calls cargo (also as toolkit-cargo-auditable)."`
 }
 
 // FuzzCmd wraps fuzz subcommands with lang defaulted to "rust".
