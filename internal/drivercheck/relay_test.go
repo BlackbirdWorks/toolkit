@@ -306,11 +306,12 @@ func TestFakeRelayRoutesAndWebSocketBlackBox(t *testing.T) {
 			u, k := relayURL, relayKey
 			mu.Unlock()
 			if step == 0 {
+				// Complete WebSocket handshake before returning ready, since checkEvents starts FlipDelay next.
+				onceWS.Do(func() { startWS(r.Context(), u, k) })
+				<-wsConnected
 				_, _ = w.Write([]byte(`{"events":[{"type":"ready"}],"last":1}`))
 				return
 			}
-			onceWS.Do(func() { startWS(r.Context(), u, k) })
-			<-wsConnected
 			deadline := time.Now().Add(4 * time.Second)
 			for time.Now().Before(deadline) {
 				_, body, _ := doAuth(http.MethodPost, "/ofrep/v1/evaluate/flags/"+flagKey, `{"context":{}}`, "")
@@ -379,6 +380,12 @@ func TestFakeRelayWaitEventContextCancelBlackBox(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 
+	var (
+		mu          sync.Mutex
+		evStep      int
+		trackCalled atomic.Bool
+	)
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -405,8 +412,28 @@ func TestFakeRelayWaitEventContextCancelBlackBox(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/evaluate"):
 			_, _ = w.Write([]byte(`{"value":true}`))
 		case strings.HasSuffix(r.URL.Path, "/events"):
-			_, _ = w.Write([]byte(`{"events":[{"type":"ready"}],"last":1}`))
+			mu.Lock()
+			step := evStep
+			evStep++
+			mu.Unlock()
+			if step == 0 {
+				_, _ = w.Write([]byte(`{"events":[{"type":"ready"}],"last":1}`))
+				return
+			}
+			waitMs := 50
+			if n, err := json.Number(r.URL.Query().Get("waitMs")).Int64(); err == nil && n > 0 {
+				waitMs = int(n)
+			}
+			timer := time.NewTimer(time.Duration(waitMs) * time.Millisecond)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte(`{"events":[],"last":1}`))
 		case strings.HasSuffix(r.URL.Path, "/track"):
+			trackCalled.Store(true)
 			// Return ok without forwarding to the collector, then cancel context so waitEvent exits promptly.
 			go func() {
 				timer := time.NewTimer(25 * time.Millisecond)
@@ -431,5 +458,7 @@ func TestFakeRelayWaitEventContextCancelBlackBox(t *testing.T) {
 		LongPollMs:   50,
 	}).Run(rt)
 	require.Error(t, err)
+	assert.True(t, trackCalled.Load(), "expected /track to be reached before waitEvent cancellation")
+	assert.ErrorIs(t, ctx.Err(), context.Canceled, "expected context to be canceled by /track timer")
 	assert.Less(t, time.Since(start), 3*time.Second, "expected context cancellation to exit waitEvent promptly")
 }

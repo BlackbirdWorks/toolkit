@@ -81,3 +81,11 @@ jobs:
           FUZZ_DIR: ${{ matrix.dir }}
           FUZZ_TIME: ${{ inputs.fuzztime || '15s' }}
         run: toolkit fuzz run --lang go --module "$FUZZ_MODULE" --target-dir "$FUZZ_DIR" --fuzztime "$FUZZ_TIME"
+      - name: Upload fuzz crasher corpus
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashers-${{ strategy.job-index }}
+          path: "**/testdata/fuzz/**"
+          if-no-files-found: ignore
+          retention-days: 14

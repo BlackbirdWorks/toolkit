@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 )
@@ -88,6 +89,78 @@ func BenchmarkToRepoPath(b *testing.B) {
 	for b.Loop() {
 		if _, ok := ToRepoPath(target, mods); !ok {
 			b.Fatal("expected match")
+		}
+	}
+}
+
+func BenchmarkCollectFileStats(b *testing.B) {
+	dir := b.TempDir()
+	blocksByFile := make(map[string][]blockWithCount, 64)
+	var srcBuf strings.Builder
+	srcBuf.WriteString("package p\n\n")
+	for fn := range 40 {
+		fmt.Fprintf(&srcBuf, "func F%d(x int) int {\n\tif x > 0 {\n\t\treturn x + %d\n\t}\n\treturn 0\n}\n\n", fn, fn)
+	}
+	srcBytes := []byte(srcBuf.String())
+	for i := range 64 {
+		rel := fmt.Sprintf("pkg%d/file%d.go", i/8, i)
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o750); err != nil {
+			b.Fatal(err)
+		}
+		if err := os.WriteFile(full, srcBytes, 0o600); err != nil {
+			b.Fatal(err)
+		}
+		blks := make([]blockWithCount, 40)
+		for fn := range 40 {
+			start := 3 + fn*7
+			blks[fn] = blockWithCount{
+				blk:   Block{File: rel, StartLine: start, EndLine: start + 5, NumStmts: 3},
+				count: int64(fn % 3),
+			}
+		}
+		blocksByFile[rel] = blks
+	}
+
+	b.Run("Sequential", func(b *testing.B) {
+		prev := goruntime.GOMAXPROCS(1)
+		defer goruntime.GOMAXPROCS(prev)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			if _, _, _, _, err := collectFileStats(blocksByFile, dir, nil, false, true); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("Parallel", func(b *testing.B) {
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			if _, _, _, _, err := collectFileStats(blocksByFile, dir, nil, false, true); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}
+
+func BenchmarkCodeLines(b *testing.B) {
+	dir := b.TempDir()
+	var sb strings.Builder
+	sb.WriteString("package p\n\n")
+	for fn := range 80 {
+		fmt.Fprintf(&sb, "// comment %d\nfunc F%d(x int) int {\n\treturn x + %d\n}\n\n", fn, fn, fn)
+	}
+	p := filepath.Join(dir, "sample.go")
+	if err := os.WriteFile(p, []byte(sb.String()), 0o600); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		if _, err := CodeLines(p); err != nil {
+			b.Fatal(err)
 		}
 	}
 }

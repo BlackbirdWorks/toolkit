@@ -9,10 +9,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
@@ -40,10 +45,11 @@ type copyConfig struct {
 }
 
 type copyReplacement struct {
-	Find       string `yaml:"find"`
-	FindBase64 string `yaml:"findBase64"`
-	Replace    string `yaml:"replace"`
-	resolved   string
+	Find         string `yaml:"find"`
+	FindBase64   string `yaml:"findBase64"`
+	Replace      string `yaml:"replace"`
+	resolved     []byte
+	replaceBytes []byte
 }
 
 type copyFileSpec struct {
@@ -51,11 +57,42 @@ type copyFileSpec struct {
 	To   string `yaml:"to"`
 }
 
+type fileHashEntry struct {
+	Key  string
+	Hash string
+}
+
+type orderedFileHashes []fileHashEntry
+
+// MarshalJSON encodes file hash entries in their exact configuration order.
+func (o orderedFileHashes) MarshalJSON() ([]byte, error) {
+	var buf bytes.Buffer
+	buf.WriteByte('{')
+	for i, e := range o {
+		if i > 0 {
+			buf.WriteByte(',')
+		}
+		k, err := json.Marshal(e.Key)
+		if err != nil {
+			return nil, err
+		}
+		v, err := json.Marshal(e.Hash)
+		if err != nil {
+			return nil, err
+		}
+		buf.Write(k)
+		buf.WriteByte(':')
+		buf.Write(v)
+	}
+	buf.WriteByte('}')
+	return buf.Bytes(), nil
+}
+
 type sourceManifest struct {
 	Repository string            `json:"repository"`
 	Commit     string            `json:"commit"`
 	Rewritten  string            `json:"rewritten,omitempty"`
-	Files      map[string]string `json:"files"`
+	Files      orderedFileHashes `json:"files"`
 }
 
 type copyResult struct {
@@ -68,9 +105,21 @@ type copyReport struct {
 	Repository string            `json:"repository"`
 	Commit     string            `json:"commit"`
 	Manifest   string            `json:"manifest"`
-	Files      map[string]string `json:"files"`
+	Files      orderedFileHashes `json:"files"`
 	Results    []copyResult      `json:"results"`
 	Failed     int               `json:"failed"`
+}
+
+type preparedFile struct {
+	to     string
+	data   []byte
+	digest string
+	err    string
+}
+
+type writeOutcome struct {
+	state  string
+	detail string
 }
 
 // Run copies or checks shared fixture files against a clean source git commit.
@@ -92,52 +141,149 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 		gitBin = "git"
 	}
 
-	commit, err := readCleanCommit(rt.Ctx, gitBin, srcAbs, cfg.SourceSubdir)
-	if err != nil {
-		return &runtime.ExitError{Code: runtime.ExitFailure, Err: err}
+	srcRelPaths := make([]string, len(cfg.Files))
+	for i, f := range cfg.Files {
+		srcRel := f.From
+		if cfg.SourceSubdir != "" {
+			srcRel = path.Join(cfg.SourceSubdir, f.From)
+		}
+		srcRelPaths[i] = srcRel
 	}
+
+	// Run git rev-parse, status, and ls-tree concurrently to save two subprocess round-trips.
+	var (
+		commit    string
+		dirtyErr  error
+		tracked   map[string]bool
+		trackErr  error
+		commitErr error
+		gitWG     sync.WaitGroup
+	)
+	gitWG.Add(3)
+	go func() {
+		defer gitWG.Done()
+		revOut, rErr := proc.Command(rt.Ctx, gitBin, "-C", srcAbs, "rev-parse", "HEAD").Output()
+		if rErr != nil {
+			commitErr = fmt.Errorf("read source HEAD commit: %w", rErr)
+			return
+		}
+		commit = strings.TrimSpace(string(revOut))
+	}()
+	go func() {
+		defer gitWG.Done()
+		statusArgs := []string{"-C", srcAbs, "status", "--porcelain"}
+		if cfg.SourceSubdir != "" {
+			statusArgs = append(statusArgs, "--", filepath.FromSlash(cfg.SourceSubdir))
+		}
+		statusOut, sErr := proc.Command(rt.Ctx, gitBin, statusArgs...).Output()
+		if sErr != nil {
+			dirtyErr = fmt.Errorf("check source status: %w", sErr)
+			return
+		}
+		if len(bytes.TrimSpace(statusOut)) > 0 {
+			dirtyErr = errors.New("source files are not clean")
+		}
+	}()
+	go func() {
+		defer gitWG.Done()
+		tracked, trackErr = verifyTrackedRegularFiles(rt.Ctx, gitBin, srcAbs, "HEAD", srcRelPaths)
+	}()
+	gitWG.Wait()
+	if commitErr != nil {
+		return &runtime.ExitError{Code: runtime.ExitFailure, Err: commitErr}
+	}
+	if dirtyErr != nil {
+		if strings.Contains(dirtyErr.Error(), "not clean") {
+			return &runtime.ExitError{
+				Code: runtime.ExitFailure,
+				Err:  fmt.Errorf("source files are not those of commit %s", commit),
+			}
+		}
+		return &runtime.ExitError{Code: runtime.ExitFailure, Err: dirtyErr}
+	}
+	if trackErr != nil {
+		return &runtime.ExitError{Code: runtime.ExitFailure, Err: trackErr}
+	}
+
+	srcRoot, err := os.OpenRoot(srcAbs)
+	if err != nil {
+		return &runtime.ExitError{Code: runtime.ExitFailure, Err: fmt.Errorf("open source root: %w", err)}
+	}
+	defer func() { _ = srcRoot.Close() }()
+
+	dstRoot, err := os.OpenRoot(rootAbs)
+	if err != nil {
+		return &runtime.ExitError{Code: runtime.ExitFailure, Err: fmt.Errorf("open destination root: %w", err)}
+	}
+	defer func() { _ = dstRoot.Close() }()
+
+	evalRootAbs, err := filepath.EvalSymlinks(rootAbs)
+	if err != nil {
+		return &runtime.ExitError{Code: runtime.ExitFailure, Err: fmt.Errorf("resolve destination root: %w", err)}
+	}
+
+	// Phase 1: verify, read, rewrite, and hash all source files concurrently before writing anything.
+	prepared := make([]preparedFile, len(cfg.Files))
+	prepareOne := func(i int) {
+		f := cfg.Files[i]
+		srcRel := srcRelPaths[i]
+		if !tracked[srcRel] {
+			prepared[i] = preparedFile{
+				to:  f.To,
+				err: fmt.Sprintf("source %s is not a tracked regular file at %s", f.From, commit),
+			}
+			return
+		}
+		raw, rErr := readRegularFileInRoot(srcRoot, srcRel)
+		if rErr != nil {
+			prepared[i] = preparedFile{
+				to:  f.To,
+				err: fmt.Sprintf("read source %s: %v", f.From, rErr),
+			}
+			return
+		}
+		data := applyCopyReplacements(raw, cfg.Replacements)
+		sum := sha256.Sum256(data)
+		prepared[i] = preparedFile{
+			to:     f.To,
+			data:   data,
+			digest: hex.EncodeToString(sum[:]),
+		}
+	}
+	runIndexed(len(cfg.Files), prepareOne)
 
 	rep := copyReport{
 		Repository: cfg.Repository,
 		Commit:     commit,
 		Manifest:   cfg.Manifest,
-		Files:      make(map[string]string, len(cfg.Files)),
+		Files:      make(orderedFileHashes, 0, len(cfg.Files)),
 		Results:    make([]copyResult, 0, len(cfg.Files)+1),
 	}
 
-	srcBase := srcAbs
-	if cfg.SourceSubdir != "" {
-		srcBase = filepath.Join(srcAbs, filepath.FromSlash(cfg.SourceSubdir))
+	hasSourceErr := false
+	for _, p := range prepared {
+		if p.err != "" {
+			hasSourceErr = true
+			break
+		}
 	}
-	dstBase := filepath.Join(rootAbs, filepath.FromSlash(cfg.TargetDir))
 
-	for _, f := range cfg.Files {
-		srcPath := filepath.Join(srcBase, filepath.FromSlash(f.From))
-		raw, rErr := os.ReadFile(srcPath)
-		if rErr != nil {
-			rep.add(rt, c.JSON, stateFail, f.To, fmt.Sprintf("read source %s: %v", f.From, rErr))
-			continue
+	// In write mode, abort before modifying destination files or manifest if any source failed.
+	if hasSourceErr && !c.Check {
+		for _, p := range prepared {
+			if p.err != "" {
+				rep.add(rt, c.JSON, stateFail, p.to, p.err)
+			} else {
+				rep.Files = append(rep.Files, fileHashEntry{Key: p.to, Hash: p.digest})
+			}
 		}
-		data := applyCopyReplacements(raw, cfg.Replacements)
-		sum := sha256.Sum256(data)
-		digest := hex.EncodeToString(sum[:])
-		rep.Files[f.To] = digest
+		return finishCopyReport(rt, c.JSON, rep)
+	}
 
-		dstPath := filepath.Join(dstBase, filepath.FromSlash(f.To))
-		if c.Check {
-			rep.checkFile(rt, c.JSON, f.To, dstPath, data)
-			continue
+	for _, p := range prepared {
+		if p.err == "" {
+			rep.Files = append(rep.Files, fileHashEntry{Key: p.to, Hash: p.digest})
 		}
-		if mkErr := os.MkdirAll(filepath.Dir(dstPath), 0o750); mkErr != nil {
-			rep.add(rt, c.JSON, stateFail, f.To, fmt.Sprintf("mkdir: %v", mkErr))
-			continue
-		}
-		//nolint:gosec // dstPath validated local in loadCopyConfig
-		if wErr := os.WriteFile(dstPath, data, 0o600); wErr != nil {
-			rep.add(rt, c.JSON, stateFail, f.To, fmt.Sprintf("write: %v", wErr))
-			continue
-		}
-		rep.add(rt, c.JSON, "copied", f.To, digest)
 	}
 
 	manifest := sourceManifest{
@@ -151,21 +297,88 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 		return fmt.Errorf("marshal manifest: %w", err)
 	}
 	manifestBytes = append(manifestBytes, '\n')
-	manifestPath := filepath.Join(rootAbs, filepath.FromSlash(cfg.Manifest))
 
 	if c.Check {
-		rep.checkFile(rt, c.JSON, cfg.Manifest, manifestPath, manifestBytes)
-	} else {
-		if mkErr := os.MkdirAll(filepath.Dir(manifestPath), 0o750); mkErr != nil {
-			rep.add(rt, c.JSON, stateFail, cfg.Manifest, fmt.Sprintf("mkdir: %v", mkErr))
-		} else if wErr := os.WriteFile(manifestPath, manifestBytes, 0o600); wErr != nil {
+		outcomes := make([]writeOutcome, len(prepared))
+		runIndexed(len(prepared), func(i int) {
+			p := prepared[i]
+			if p.err != "" {
+				outcomes[i] = writeOutcome{state: stateFail, detail: p.err}
+				return
+			}
+			dstRel := path.Clean(path.Join(cfg.TargetDir, p.to))
+			outcomes[i] = checkFileInRoot(dstRoot, dstRel, p.data)
+		})
+		for i, o := range outcomes {
+			rep.add(rt, c.JSON, o.state, prepared[i].to, o.detail)
+		}
+		if !hasSourceErr {
+			mo := checkFileInRoot(dstRoot, cfg.Manifest, manifestBytes)
+			rep.add(rt, c.JSON, mo.state, cfg.Manifest, mo.detail)
+		}
+		return finishCopyReport(rt, c.JSON, rep)
+	}
+
+	// Phase 2: write all destination files atomically inside dstRoot.
+	var tempSeq atomic.Uint64
+	writeFailed := false
+	for _, p := range prepared {
+		dstRel := path.Clean(path.Join(cfg.TargetDir, p.to))
+		if wErr := writeFileAtomicInRoot(dstRoot, rootAbs, evalRootAbs, dstRel, p.data, &tempSeq); wErr != nil {
+			writeFailed = true
+			rep.add(rt, c.JSON, stateFail, p.to, fmt.Sprintf("write: %v", wErr))
+			continue
+		}
+		rep.add(rt, c.JSON, "copied", p.to, p.digest)
+	}
+
+	// Only write the manifest if every destination file succeeded.
+	if !writeFailed {
+		if wErr := writeFileAtomicInRoot(
+			dstRoot,
+			rootAbs,
+			evalRootAbs,
+			cfg.Manifest,
+			manifestBytes,
+			&tempSeq,
+		); wErr != nil {
 			rep.add(rt, c.JSON, stateFail, cfg.Manifest, fmt.Sprintf("write: %v", wErr))
 		} else {
 			rep.add(rt, c.JSON, "manifest", cfg.Manifest, commit)
 		}
 	}
 
-	if c.JSON {
+	return finishCopyReport(rt, c.JSON, rep)
+}
+
+func runIndexed(n int, fn func(i int)) {
+	if n <= 1 {
+		for i := range n {
+			fn(i)
+		}
+		return
+	}
+	workers := min(n, max(1, goruntime.GOMAXPROCS(0)))
+	jobs := make(chan int, n)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				fn(i)
+			}
+		}()
+	}
+	for i := range n {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+}
+
+func finishCopyReport(rt *runtime.Runtime, asJSON bool, rep copyReport) error {
+	if asJSON {
 		enc := json.NewEncoder(rt.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(rep); err != nil {
@@ -179,23 +392,6 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 		}
 	}
 	return nil
-}
-
-func (r *copyReport) checkFile(rt *runtime.Runtime, asJSON bool, label, path string, want []byte) {
-	have, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		r.add(rt, asJSON, stateFail, label, "missing destination file")
-		return
-	}
-	if err != nil {
-		r.add(rt, asJSON, stateFail, label, fmt.Sprintf("read destination: %v", err))
-		return
-	}
-	if !bytes.Equal(have, want) {
-		r.add(rt, asJSON, stateFail, label, "content differs from source")
-		return
-	}
-	r.add(rt, asJSON, stateSame, label, "")
 }
 
 func (r *copyReport) add(rt *runtime.Runtime, asJSON bool, state, filePath, detail string) {
@@ -221,15 +417,23 @@ func loadCopyConfig(cfgPath string) (copyConfig, error) {
 	if strings.TrimSpace(cfg.Repository) == "" {
 		return cfg, fmt.Errorf("%s: repository is not set", cfgPath)
 	}
-	if cfg.SourceSubdir != "" && !filepath.IsLocal(filepath.FromSlash(cfg.SourceSubdir)) {
-		return cfg, fmt.Errorf("%s: sourceSubdir %q must be a local relative path", cfgPath, cfg.SourceSubdir)
+	if cfg.SourceSubdir != "" {
+		if !isSafeLocalPath(cfg.SourceSubdir) {
+			return cfg, fmt.Errorf("%s: sourceSubdir %q must be a local relative path", cfgPath, cfg.SourceSubdir)
+		}
+		cfg.SourceSubdir = path.Clean(filepath.ToSlash(cfg.SourceSubdir))
+		if cfg.SourceSubdir == "." {
+			cfg.SourceSubdir = ""
+		}
 	}
-	if cfg.TargetDir == "" || !filepath.IsLocal(filepath.FromSlash(cfg.TargetDir)) {
+	if cfg.TargetDir == "" || !isSafeLocalPath(cfg.TargetDir) {
 		return cfg, fmt.Errorf("%s: targetDir %q must be a local relative path", cfgPath, cfg.TargetDir)
 	}
-	if cfg.Manifest == "" || !filepath.IsLocal(filepath.FromSlash(cfg.Manifest)) {
+	cfg.TargetDir = path.Clean(filepath.ToSlash(cfg.TargetDir))
+	if cfg.Manifest == "" || !isSafeLocalPath(cfg.Manifest) {
 		return cfg, fmt.Errorf("%s: manifest %q must be a local relative path", cfgPath, cfg.Manifest)
 	}
+	cfg.Manifest = path.Clean(filepath.ToSlash(cfg.Manifest))
 	if len(cfg.Files) == 0 {
 		return cfg, fmt.Errorf("%s: files lists no entries", cfgPath)
 	}
@@ -245,56 +449,248 @@ func loadCopyConfig(cfgPath string) (copyConfig, error) {
 			if err != nil {
 				return cfg, fmt.Errorf("%s: replacement %d has invalid base64", cfgPath, i+1)
 			}
-			rep.resolved = string(decoded)
+			if len(decoded) == 0 {
+				return cfg, fmt.Errorf("%s: replacement %d decodes to empty string", cfgPath, i+1)
+			}
+			rep.resolved = decoded
 		} else {
-			rep.resolved = rep.Find
+			rep.resolved = []byte(rep.Find)
 		}
+		rep.replaceBytes = []byte(rep.Replace)
 	}
-	seenTo := make(map[string]bool, len(cfg.Files))
+
+	// Reserve the manifest path first so no copied file can collide with it.
+	seenOut := map[string]bool{cfg.Manifest: true}
 	for i := range cfg.Files {
 		f := &cfg.Files[i]
-		if f.From == "" || !filepath.IsLocal(filepath.FromSlash(f.From)) {
+		if f.From == "" || !isSafeLocalPath(f.From) {
 			return cfg, fmt.Errorf("%s: file %d from %q must be a local relative path", cfgPath, i+1, f.From)
 		}
+		f.From = path.Clean(filepath.ToSlash(f.From))
 		if f.To == "" {
 			f.To = f.From
 		}
-		if !filepath.IsLocal(filepath.FromSlash(f.To)) {
+		if !isSafeLocalPath(f.To) {
 			return cfg, fmt.Errorf("%s: file %d to %q must be a local relative path", cfgPath, i+1, f.To)
 		}
-		if seenTo[f.To] {
-			return cfg, fmt.Errorf("%s: duplicate destination path %q", cfgPath, f.To)
+		f.To = path.Clean(filepath.ToSlash(f.To))
+		fullOut := path.Clean(path.Join(cfg.TargetDir, f.To))
+		if seenOut[fullOut] {
+			return cfg, fmt.Errorf("%s: duplicate destination path %q", cfgPath, fullOut)
 		}
-		seenTo[f.To] = true
+		seenOut[fullOut] = true
 	}
 	return cfg, nil
 }
 
-func readCleanCommit(ctx context.Context, gitBin, srcAbs, subdir string) (string, error) {
-	revOut, err := proc.Command(ctx, gitBin, "-C", srcAbs, "rev-parse", "HEAD").Output()
-	if err != nil {
-		return "", fmt.Errorf("read source HEAD commit: %w", err)
+func isSafeLocalPath(raw string) bool {
+	if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, `\`) {
+		return false
 	}
-	commit := strings.TrimSpace(string(revOut))
+	return filepath.IsLocal(filepath.FromSlash(raw))
+}
 
-	statusArgs := []string{"-C", srcAbs, "status", "--porcelain"}
-	if subdir != "" {
-		statusArgs = append(statusArgs, "--", filepath.FromSlash(subdir))
-	}
-	statusOut, err := proc.Command(ctx, gitBin, statusArgs...).Output()
+func verifyTrackedRegularFiles(
+	ctx context.Context,
+	gitBin, srcAbs, commit string,
+	relPaths []string,
+) (map[string]bool, error) {
+	args := make([]string, 0, len(relPaths)+6)
+	args = append(args, "-C", srcAbs, "ls-tree", "-z", "--full-tree", commit, "--")
+	args = append(args, relPaths...)
+	out, err := proc.Command(ctx, gitBin, args...).Output()
 	if err != nil {
-		return "", fmt.Errorf("check source status: %w", err)
+		return nil, fmt.Errorf("list tracked files at %s: %w", commit, err)
 	}
-	if len(bytes.TrimSpace(statusOut)) > 0 {
-		return "", fmt.Errorf("source files are not those of commit %s", commit)
+	tracked := make(map[string]bool, len(relPaths))
+	for _, entry := range bytes.Split(out, []byte{0}) {
+		if len(entry) == 0 {
+			continue
+		}
+		meta, filePath, ok := bytes.Cut(entry, []byte{'\t'})
+		if !ok {
+			continue
+		}
+		fields := strings.Fields(string(meta))
+		if len(fields) < 2 {
+			continue
+		}
+		mode, objType := fields[0], fields[1]
+		if objType == "blob" && mode != "120000" {
+			tracked[string(filePath)] = true
+		}
 	}
-	return commit, nil
+	return tracked, nil
+}
+
+func checkNoSymlinkParents(root *os.Root, relDir string) error {
+	if relDir == "" || relDir == "." {
+		return nil
+	}
+	prefix := ""
+	for _, seg := range strings.Split(relDir, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if prefix == "" {
+			prefix = seg
+		} else {
+			prefix = prefix + "/" + seg
+		}
+		info, err := root.Lstat(prefix)
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("path component %s is not a real directory", prefix)
+		}
+	}
+	return nil
+}
+
+func ensureDirNoSymlinks(root *os.Root, relDir string) error {
+	if relDir == "" || relDir == "." {
+		return nil
+	}
+	prefix := ""
+	for _, seg := range strings.Split(relDir, "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+		if prefix == "" {
+			prefix = seg
+		} else {
+			prefix = prefix + "/" + seg
+		}
+		info, err := root.Lstat(prefix)
+		if errors.Is(err, fs.ErrNotExist) {
+			if mkErr := root.Mkdir(prefix, 0o755); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
+				return mkErr
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("path component %s is not a real directory", prefix)
+		}
+	}
+	return nil
+}
+
+func readRegularFileInRoot(root *os.Root, relPath string) ([]byte, error) {
+	if err := checkNoSymlinkParents(root, path.Dir(relPath)); err != nil {
+		return nil, err
+	}
+	info, err := root.Lstat(relPath)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", relPath)
+	}
+	f, err := root.Open(relPath)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(f)
+}
+
+func checkFileInRoot(dstRoot *os.Root, relPath string, want []byte) writeOutcome {
+	if err := checkNoSymlinkParents(dstRoot, path.Dir(relPath)); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return writeOutcome{state: stateFail, detail: "missing destination file"}
+		}
+		return writeOutcome{state: stateFail, detail: fmt.Sprintf("read destination: %v", err)}
+	}
+	info, err := dstRoot.Lstat(relPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return writeOutcome{state: stateFail, detail: "missing destination file"}
+	}
+	if err != nil {
+		return writeOutcome{state: stateFail, detail: fmt.Sprintf("read destination: %v", err)}
+	}
+	if !info.Mode().IsRegular() {
+		return writeOutcome{state: stateFail, detail: "destination is not a regular file"}
+	}
+	f, err := dstRoot.Open(relPath)
+	if err != nil {
+		return writeOutcome{state: stateFail, detail: fmt.Sprintf("read destination: %v", err)}
+	}
+	have, rErr := io.ReadAll(f)
+	_ = f.Close()
+	if rErr != nil {
+		return writeOutcome{state: stateFail, detail: fmt.Sprintf("read destination: %v", rErr)}
+	}
+	if !bytes.Equal(have, want) {
+		return writeOutcome{state: stateFail, detail: "content differs from source"}
+	}
+	return writeOutcome{state: stateSame}
+}
+
+func writeFileAtomicInRoot(
+	dstRoot *os.Root,
+	rootAbs, evalRootAbs, relPath string,
+	data []byte,
+	tempSeq *atomic.Uint64,
+) error {
+	parentRel := path.Dir(relPath)
+	if err := ensureDirNoSymlinks(dstRoot, parentRel); err != nil {
+		return err
+	}
+	if info, err := dstRoot.Lstat(relPath); err == nil {
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("destination %s is not a regular file", relPath)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	// Verify resolved parent directory remains inside rootAbs before os.Rename.
+	parentAbs := filepath.Join(rootAbs, filepath.FromSlash(parentRel))
+	evalParent, err := filepath.EvalSymlinks(parentAbs)
+	if err != nil {
+		return err
+	}
+	relFromRoot, err := filepath.Rel(evalRootAbs, evalParent)
+	if err != nil || !filepath.IsLocal(relFromRoot) {
+		return fmt.Errorf("destination parent %s escapes root", parentRel)
+	}
+
+	tmpName := fmt.Sprintf(".%s.tmp-%d-%d", path.Base(relPath), os.Getpid(), tempSeq.Add(1))
+	tmpRel := tmpName
+	if parentRel != "." && parentRel != "" {
+		tmpRel = parentRel + "/" + tmpName
+	}
+	out, err := dstRoot.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	_, wErr := out.Write(data)
+	clErr := out.Close()
+	if wErr != nil {
+		_ = dstRoot.Remove(tmpRel)
+		return wErr
+	}
+	if clErr != nil {
+		_ = dstRoot.Remove(tmpRel)
+		return clErr
+	}
+	tmpAbs := filepath.Join(rootAbs, filepath.FromSlash(tmpRel))
+	dstAbs := filepath.Join(rootAbs, filepath.FromSlash(relPath))
+	if rErr := os.Rename(tmpAbs, dstAbs); rErr != nil {
+		_ = dstRoot.Remove(tmpRel)
+		return rErr
+	}
+	return nil
 }
 
 func applyCopyReplacements(in []byte, reps []copyReplacement) []byte {
 	out := in
 	for _, r := range reps {
-		out = bytes.ReplaceAll(out, []byte(r.resolved), []byte(r.Replace))
+		out = bytes.ReplaceAll(out, r.resolved, r.replaceBytes)
 	}
 	return out
 }

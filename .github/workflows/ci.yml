@@ -160,7 +160,7 @@ jobs:
           cache-restore-only: "true"
           cache-lint: "true"
           cache-mod: "true"
-      - name: Verify setup-go-env outputs
+      - name: Verify setup-go-env outputs and prepare trim fixture
         env:
           OUT_GOCACHE: ${{ steps.go-env.outputs.gocache }}
           OUT_LINT_CACHE: ${{ steps.go-env.outputs.golangci-lint-cache }}
@@ -171,14 +171,20 @@ jobs:
           test -n "$OUT_LINT_CACHE"
           test -n "$OUT_GOTMPDIR"
           test -n "$OUT_CACHE_DAY"
+          test "$GOCACHE" = "$OUT_GOCACHE"
+          test "$GOLANGCI_LINT_CACHE" = "$OUT_LINT_CACHE"
+          test "$GOTMPDIR" = "$OUT_GOTMPDIR"
+          mkdir -p "$RUNNER_TEMP/trim-smoke"
+          echo "stale" > "$RUNNER_TEMP/trim-smoke/stale-entry"
       - name: Smoke test go-cache-trim action
         uses: $/actions/go-cache-trim
         with:
           version: source
-          dir: ${{ steps.go-env.outputs.gocache }}
-          if-low: "true"
-          min-free-gb: "1"
-          max-gb: "150"
+          dir: ${{ runner.temp }}/trim-smoke
+          if-low: "false"
+          minutes: "0"
+      - name: Verify go-cache-trim deleted stale entry
+        run: test ! -e "$RUNNER_TEMP/trim-smoke/stale-entry"
 
   test-windows:
     name: test-windows
@@ -196,10 +202,11 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      # Remaining packages spawn #!/bin/sh stubs in tests and are covered by the Linux test job.
       - name: Vet and test Windows-compatible packages
         run: |
           go vet ./...
-          go test -count=1 ./internal/cache ./internal/ciok ./internal/coverage ./internal/dependabot ./internal/gha ./internal/ghapi ./internal/proc ./internal/runtime ./internal/secretscan ./internal/shard
+          go test -count=1 ./internal/cache ./internal/ciok ./internal/coverage ./internal/dependabot ./internal/gha ./internal/ghapi ./internal/golden ./internal/proc ./internal/runtime ./internal/secretscan ./internal/shard
 
   ci-ok:
     name: ci-ok

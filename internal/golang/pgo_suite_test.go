@@ -151,6 +151,12 @@ esac
 		assert.Contains(t, stdout.String(), "overlap 1/2 functions of the top 2")
 		assert.Contains(t, stdout.String(), "share 0.50")
 
+		rtSeq, stdoutSeq := makeRT("")
+		require.NoError(t, (&golang.OverlapCmd{
+			Old: "old.pgo", New: "new.pgo", TopN: 2, GoCmd: fakeGoOverlap, Sequential: true,
+		}).Run(rtSeq))
+		assert.Equal(t, stdout.String(), stdoutSeq.String())
+
 		rtJ, stdoutJ := makeRT("")
 		require.NoError(t, (&golang.OverlapCmd{
 			Old: "old.pgo", New: "new.pgo", TopN: 2, GoCmd: fakeGoOverlap, JSON: true,

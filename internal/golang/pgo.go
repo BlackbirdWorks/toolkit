@@ -147,11 +147,12 @@ func (c *CheckCmd) Run(rt *runtime.Runtime) error {
 
 // OverlapCmd compares the top N flat functions of two Go PGO profiles concurrently.
 type OverlapCmd struct {
-	Old   string `arg:"" help:"Path to old profile."`
-	New   string `arg:"" help:"Path to new profile."`
-	TopN  int    `arg:"" optional:"" default:"30" help:"Number of top flat functions to compare."`
-	GoCmd string `default:"go" env:"GOCMD" help:"Go executable to invoke." name:"go-cmd"`
-	JSON  bool   `help:"Write overlap report as JSON." name:"json"`
+	Old        string `arg:"" help:"Path to old profile."`
+	New        string `arg:"" help:"Path to new profile."`
+	TopN       int    `arg:"" optional:"" default:"30" help:"Number of top flat functions to compare."`
+	GoCmd      string `default:"go" env:"GOCMD" help:"Go executable to invoke." name:"go-cmd"`
+	JSON       bool   `help:"Write overlap report as JSON." name:"json"`
+	Sequential bool   `help:"Run pprof inspections sequentially instead of concurrently." name:"sequential"`
 }
 
 type overlapReport struct {
@@ -175,16 +176,23 @@ func (c *OverlapCmd) Run(rt *runtime.Runtime) error {
 		newErr   error
 		wg       sync.WaitGroup
 	)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	if c.Sequential {
 		oldNames, oldErr = topFlatNames(rt.Ctx, goBin, c.Old, n)
-	}()
-	go func() {
-		defer wg.Done()
-		newNames, newErr = topFlatNames(rt.Ctx, goBin, c.New, n)
-	}()
-	wg.Wait()
+		if oldErr == nil {
+			newNames, newErr = topFlatNames(rt.Ctx, goBin, c.New, n)
+		}
+	} else {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			oldNames, oldErr = topFlatNames(rt.Ctx, goBin, c.Old, n)
+		}()
+		go func() {
+			defer wg.Done()
+			newNames, newErr = topFlatNames(rt.Ctx, goBin, c.New, n)
+		}()
+		wg.Wait()
+	}
 	if oldErr != nil {
 		return oldErr
 	}

@@ -6,7 +6,6 @@ import (
 	"context"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
 	"testing"
@@ -107,12 +106,14 @@ printf '     10ms  50%% 100%%      10ms 100%%  pkg.B\n'
 		b.ReportAllocs()
 		b.ResetTimer()
 		for b.Loop() {
-			for _, prof := range []string{"a.pgo", "b.pgo"} {
-				cmd := exec.CommandContext(rt.Ctx, fakeGo, "tool", "pprof", "-top", "-flat",
-					"-nodefraction=0", "-edgefraction=0", "-nodecount=2", prof)
-				if _, err := cmd.Output(); err != nil {
-					b.Fatal(err)
-				}
+			if err := (&golang.OverlapCmd{
+				Old:        "a.pgo",
+				New:        "b.pgo",
+				TopN:       2,
+				GoCmd:      fakeGo,
+				Sequential: true,
+			}).Run(rt); err != nil {
+				b.Fatal(err)
 			}
 		}
 	})

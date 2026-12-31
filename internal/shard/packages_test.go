@@ -167,6 +167,18 @@ func TestPackagesCmd(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "single package loc strategy counts file without trailing newline",
+			setup: func(t *testing.T) (shard.PackagesCmd, string) {
+				t.Helper()
+				dir := t.TempDir()
+				writeFile(t, dir, "go.mod", "module example.com/single\n\ngo 1.24\n")
+				writeFile(t, dir, "a.go", "package single\nfunc A() {}")
+				writeFile(t, dir, "empty.go", "")
+				return shard.PackagesCmd{Strategy: "loc", Total: 1, Index: 0, Dir: dir}, ""
+			},
+			wantStdoutAll: []string{"example.com/single"},
+		},
 	}
 
 	for _, tc := range tests {

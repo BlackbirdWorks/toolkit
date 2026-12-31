@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -57,8 +58,10 @@ func initCopySourceRepo(t *testing.T) (string, string, string) {
 	require.NoError(t, err)
 	token := string(tokenBytes)
 
+	writeCopyFile(t, src, "suites/z.yaml", "order: first\nkey: "+token+"\n")
 	writeCopyFile(t, src, "suites/bootstrap.yaml", "apiKey: "+token+"\n")
 	writeCopyFile(t, src, "suites/nested/spec.yaml", "name: nested\nkey: "+token+"\n")
+	writeCopyFile(t, src, ".gitignore", "suites/ignored.yaml\n")
 	runGit(t, src, "add", ".")
 	runGit(t, src, "commit", "-m", "init")
 	commit := runGit(t, src, "rev-parse", "HEAD")
@@ -68,82 +71,354 @@ func initCopySourceRepo(t *testing.T) (string, string, string) {
 func TestGoldenCopy(t *testing.T) {
 	t.Parallel()
 
-	t.Run("copies files, applies base64 replacement, writes manifest, and verifies check mode", func(t *testing.T) {
+	t.Run(
+		"copies in config order, applies replacements, writes 0644 files, and verifies check mode",
+		func(t *testing.T) {
+			t.Parallel()
+			src, commit, tokB64 := initCopySourceRepo(t)
+			// Dirty file outside sourceSubdir must be allowed.
+			writeCopyFile(t, src, "README.md", "unrelated edit\n")
+
+			dst := t.TempDir()
+			cfgPath := writeCopyFile(t, dst, "copy.yaml", strings.Join([]string{
+				"repository: example/source",
+				"sourceSubdir: suites",
+				"targetDir: copied",
+				"manifest: copied/SOURCE.json",
+				"rewritten: every occurrence is __PLACEHOLDER__",
+				"replacements:",
+				"  - findBase64: " + tokB64,
+				"    replace: __PLACEHOLDER__",
+				"  - find: first",
+				"    replace: 1st",
+				"files:",
+				"  - from: z.yaml",
+				"  - from: bootstrap.yaml",
+				"  - from: nested/spec.yaml",
+				"    to: renamed/doc.yaml",
+			}, "\n")+"\n")
+
+			code, stdout, stderr := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dst)
+			require.Equal(t, runtime.ExitOK, code, "stderr=%s", stderr)
+			assert.Contains(t, stdout, "copied z.yaml")
+			assert.Contains(t, stdout, "copied bootstrap.yaml")
+			assert.Contains(t, stdout, "copied renamed/doc.yaml")
+			assert.Contains(t, stdout, "manifest copied/SOURCE.json ("+commit+")")
+
+			gotZ, err := os.ReadFile(filepath.Join(dst, "copied/z.yaml"))
+			require.NoError(t, err)
+			assert.Equal(t, "order: 1st\nkey: __PLACEHOLDER__\n", string(gotZ))
+			if goruntime.GOOS != "windows" {
+				info, sErr := os.Stat(filepath.Join(dst, "copied/z.yaml"))
+				require.NoError(t, sErr)
+				assert.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+			}
+
+			gotBoot, err := os.ReadFile(filepath.Join(dst, "copied/bootstrap.yaml"))
+			require.NoError(t, err)
+			assert.Equal(t, "apiKey: __PLACEHOLDER__\n", string(gotBoot))
+
+			gotDoc, err := os.ReadFile(filepath.Join(dst, "copied/renamed/doc.yaml"))
+			require.NoError(t, err)
+			assert.Equal(t, "name: nested\nkey: __PLACEHOLDER__\n", string(gotDoc))
+
+			sumZ := sha256.Sum256(gotZ)
+			sumBoot := sha256.Sum256(gotBoot)
+			sumDoc := sha256.Sum256(gotDoc)
+
+			// Verify raw SOURCE.json preserves non-sorted config order (z.yaml before bootstrap.yaml before renamed/doc.yaml).
+			mfBytes, err := os.ReadFile(filepath.Join(dst, "copied/SOURCE.json"))
+			require.NoError(t, err)
+			mfText := string(mfBytes)
+			idxZ := strings.Index(mfText, `"z.yaml"`)
+			idxB := strings.Index(mfText, `"bootstrap.yaml"`)
+			idxR := strings.Index(mfText, `"renamed/doc.yaml"`)
+			require.Greater(t, idxZ, 0)
+			assert.Less(t, idxZ, idxB)
+			assert.Less(t, idxB, idxR)
+
+			var mf struct {
+				Repository string            `json:"repository"`
+				Commit     string            `json:"commit"`
+				Rewritten  string            `json:"rewritten"`
+				Files      map[string]string `json:"files"`
+			}
+			require.NoError(t, json.Unmarshal(mfBytes, &mf))
+			assert.Equal(t, "example/source", mf.Repository)
+			assert.Equal(t, commit, mf.Commit)
+			assert.Equal(t, "every occurrence is __PLACEHOLDER__", mf.Rewritten)
+			assert.Equal(t, map[string]string{
+				"z.yaml":           hex.EncodeToString(sumZ[:]),
+				"bootstrap.yaml":   hex.EncodeToString(sumBoot[:]),
+				"renamed/doc.yaml": hex.EncodeToString(sumDoc[:]),
+			}, mf.Files)
+
+			// --json in write mode emits structured report.
+			dstJSON := t.TempDir()
+			code, writeJSON, stderr := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dstJSON, "--json")
+			require.Equal(t, runtime.ExitOK, code, "stderr=%s", stderr)
+			var writeRep struct {
+				Failed  int `json:"failed"`
+				Results []struct {
+					State string `json:"state"`
+				} `json:"results"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(writeJSON), &writeRep))
+			assert.Equal(t, 0, writeRep.Failed)
+			assert.Len(t, writeRep.Results, 4)
+
+			// --check passes when up to date with --json output.
+			code, checkOut, stderr := runGoldenCopy(
+				"--config", cfgPath, "--source", src, "--root", dst, "--check", "--json",
+			)
+			require.Equal(t, runtime.ExitOK, code, "stderr=%s", stderr)
+			var rep struct {
+				Failed  int `json:"failed"`
+				Results []struct {
+					State string `json:"state"`
+					Path  string `json:"path"`
+				} `json:"results"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(checkOut), &rep))
+			assert.Equal(t, 0, rep.Failed)
+			assert.Len(t, rep.Results, 4)
+
+			// --check fails when a copied file drifts or is missing.
+			writeCopyFile(t, dst, "copied/bootstrap.yaml", "drifted\n")
+			require.NoError(t, os.Remove(filepath.Join(dst, "copied/renamed/doc.yaml")))
+			code, driftOut, _ := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dst, "--check")
+			assert.Equal(t, runtime.ExitFailure, code)
+			assert.Contains(t, driftOut, "FAIL bootstrap.yaml (content differs from source)")
+			assert.Contains(t, driftOut, "FAIL renamed/doc.yaml (missing destination file)")
+		})
+
+	t.Run("partial source failure writes neither files nor manifest", func(t *testing.T) {
 		t.Parallel()
-		src, commit, tokB64 := initCopySourceRepo(t)
+		src, _, _ := initCopySourceRepo(t)
 		dst := t.TempDir()
 		cfgPath := writeCopyFile(t, dst, "copy.yaml", strings.Join([]string{
 			"repository: example/source",
 			"sourceSubdir: suites",
 			"targetDir: copied",
 			"manifest: copied/SOURCE.json",
-			"rewritten: every occurrence is __PLACEHOLDER__",
-			"replacements:",
-			"  - findBase64: " + tokB64,
-			"    replace: __PLACEHOLDER__",
 			"files:",
 			"  - from: bootstrap.yaml",
-			"  - from: nested/spec.yaml",
-			"    to: renamed/doc.yaml",
+			"  - from: missing.yaml",
+			"  - from: z.yaml",
 		}, "\n")+"\n")
 
-		code, stdout, stderr := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dst)
-		require.Equal(t, runtime.ExitOK, code, "stderr=%s", stderr)
-		assert.Contains(t, stdout, "copied bootstrap.yaml")
-		assert.Contains(t, stdout, "copied renamed/doc.yaml")
-		assert.Contains(t, stdout, "manifest copied/SOURCE.json ("+commit+")")
-
-		gotBoot, err := os.ReadFile(filepath.Join(dst, "copied/bootstrap.yaml"))
-		require.NoError(t, err)
-		assert.Equal(t, "apiKey: __PLACEHOLDER__\n", string(gotBoot))
-
-		gotDoc, err := os.ReadFile(filepath.Join(dst, "copied/renamed/doc.yaml"))
-		require.NoError(t, err)
-		assert.Equal(t, "name: nested\nkey: __PLACEHOLDER__\n", string(gotDoc))
-
-		sumBoot := sha256.Sum256(gotBoot)
-		sumDoc := sha256.Sum256(gotDoc)
-
-		var mf struct {
-			Repository string            `json:"repository"`
-			Commit     string            `json:"commit"`
-			Rewritten  string            `json:"rewritten"`
-			Files      map[string]string `json:"files"`
-		}
-		mfBytes, err := os.ReadFile(filepath.Join(dst, "copied/SOURCE.json"))
-		require.NoError(t, err)
-		require.NoError(t, json.Unmarshal(mfBytes, &mf))
-		assert.Equal(t, "example/source", mf.Repository)
-		assert.Equal(t, commit, mf.Commit)
-		assert.Equal(t, "every occurrence is __PLACEHOLDER__", mf.Rewritten)
-		assert.Equal(t, map[string]string{
-			"bootstrap.yaml":   hex.EncodeToString(sumBoot[:]),
-			"renamed/doc.yaml": hex.EncodeToString(sumDoc[:]),
-		}, mf.Files)
-
-		// --check passes when up to date with --json output.
-		code, checkOut, stderr := runGoldenCopy(
-			"--config", cfgPath, "--source", src, "--root", dst, "--check", "--json",
-		)
-		require.Equal(t, runtime.ExitOK, code, "stderr=%s", stderr)
-		var rep struct {
-			Failed  int `json:"failed"`
-			Results []struct {
-				State string `json:"state"`
-				Path  string `json:"path"`
-			} `json:"results"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(checkOut), &rep))
-		assert.Equal(t, 0, rep.Failed)
-		assert.Len(t, rep.Results, 3)
-
-		// --check fails when a copied file drifts or is missing.
-		writeCopyFile(t, dst, "copied/bootstrap.yaml", "drifted\n")
-		require.NoError(t, os.Remove(filepath.Join(dst, "copied/renamed/doc.yaml")))
-		code, driftOut, _ := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dst, "--check")
+		code, stdout, _ := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dst)
 		assert.Equal(t, runtime.ExitFailure, code)
-		assert.Contains(t, driftOut, "FAIL bootstrap.yaml (content differs from source)")
-		assert.Contains(t, driftOut, "FAIL renamed/doc.yaml (missing destination file)")
+		assert.Contains(t, stdout, "FAIL missing.yaml")
+		assert.NoFileExists(t, filepath.Join(dst, "copied/bootstrap.yaml"))
+		assert.NoFileExists(t, filepath.Join(dst, "copied/z.yaml"))
+		assert.NoFileExists(t, filepath.Join(dst, "copied/SOURCE.json"))
+	})
+
+	t.Run("refuses gitignored source file even when git status is clean", func(t *testing.T) {
+		t.Parallel()
+		src, _, _ := initCopySourceRepo(t)
+		writeCopyFile(t, src, "suites/ignored.yaml", "secret: nope\n")
+		dst := t.TempDir()
+		cfgPath := writeCopyFile(t, dst, "copy.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: suites",
+			"targetDir: copied",
+			"manifest: copied/SOURCE.json",
+			"files:",
+			"  - from: ignored.yaml",
+		}, "\n")+"\n")
+
+		code, stdout, _ := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dst)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout, "not a tracked regular file")
+		assert.NoFileExists(t, filepath.Join(dst, "copied/ignored.yaml"))
+		assert.NoFileExists(t, filepath.Join(dst, "copied/SOURCE.json"))
+	})
+
+	t.Run("refuses symlink escapes in source and destination", func(t *testing.T) {
+		t.Parallel()
+		outside := t.TempDir()
+		outsideSecret := writeCopyFile(t, outside, "secret.txt", "outside-secret\n")
+
+		src, _, _ := initCopySourceRepo(t)
+		if err := os.Symlink(outsideSecret, filepath.Join(src, "suites/link.yaml")); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+		runGit(t, src, "add", "suites/link.yaml")
+		runGit(t, src, "commit", "-m", "add symlink")
+
+		dst := t.TempDir()
+		// 1. Tracked source symlink pointing outside source root.
+		srcLinkCfg := writeCopyFile(t, dst, "src-link.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: suites",
+			"targetDir: copied",
+			"manifest: SOURCE.json",
+			"files:",
+			"  - from: link.yaml",
+		}, "\n")+"\n")
+		code, stdout, _ := runGoldenCopy("--config", srcLinkCfg, "--source", src, "--root", dst)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout, "not a tracked regular file")
+
+		// 2. Destination targetDir symlink pointing outside dst root.
+		outDir := t.TempDir()
+		dstDirSym := t.TempDir()
+		require.NoError(t, os.Symlink(outDir, filepath.Join(dstDirSym, "copied")))
+		dstCfg := writeCopyFile(t, dstDirSym, "copy.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: suites",
+			"targetDir: copied",
+			"manifest: SOURCE.json",
+			"files:",
+			"  - from: bootstrap.yaml",
+		}, "\n")+"\n")
+		code, stdout, _ = runGoldenCopy("--config", dstCfg, "--source", src, "--root", dstDirSym)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout, "FAIL bootstrap.yaml")
+		assert.NoFileExists(t, filepath.Join(outDir, "bootstrap.yaml"))
+		assert.NoFileExists(t, filepath.Join(dstDirSym, "SOURCE.json"))
+
+		// 3. Existing destination file symlink pointing outside dst root.
+		outFile := writeCopyFile(t, t.TempDir(), "keep.yaml", "original\n")
+		dstFileSym := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dstFileSym, "copied"), 0o750))
+		require.NoError(t, os.Symlink(outFile, filepath.Join(dstFileSym, "copied/bootstrap.yaml")))
+		dstFileCfg := writeCopyFile(t, dstFileSym, "copy.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: suites",
+			"targetDir: copied",
+			"manifest: SOURCE.json",
+			"files:",
+			"  - from: bootstrap.yaml",
+		}, "\n")+"\n")
+		code, stdout, _ = runGoldenCopy("--config", dstFileCfg, "--source", src, "--root", dstFileSym)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout, "not a regular file")
+		kept, err := os.ReadFile(outFile)
+		require.NoError(t, err)
+		assert.Equal(t, "original\n", string(kept))
+
+		// 4. Existing manifest symlink pointing outside dst root.
+		outMF := writeCopyFile(t, t.TempDir(), "manifest.json", "orig-manifest\n")
+		dstMFSym := t.TempDir()
+		require.NoError(t, os.Symlink(outMF, filepath.Join(dstMFSym, "SOURCE.json")))
+		dstMFCfg := writeCopyFile(t, dstMFSym, "copy.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: suites",
+			"targetDir: copied",
+			"manifest: SOURCE.json",
+			"files:",
+			"  - from: bootstrap.yaml",
+		}, "\n")+"\n")
+		code, stdout, _ = runGoldenCopy("--config", dstMFCfg, "--source", src, "--root", dstMFSym)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout, "not a regular file")
+		keptMF, err := os.ReadFile(outMF)
+		require.NoError(t, err)
+		assert.Equal(t, "orig-manifest\n", string(keptMF))
+	})
+
+	t.Run("write error skips manifest and custom git flag is respected", func(t *testing.T) {
+		t.Parallel()
+		src, _, _ := initCopySourceRepo(t)
+		dst := t.TempDir()
+		// Place a regular file where targetDir directory should be created.
+		writeCopyFile(t, dst, "copied", "blocker\n")
+		cfgPath := writeCopyFile(t, dst, "copy.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: suites",
+			"targetDir: copied",
+			"manifest: SOURCE.json",
+			"files:",
+			"  - from: bootstrap.yaml",
+		}, "\n")+"\n")
+		code, stdout, _ := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dst)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout, "FAIL bootstrap.yaml")
+		assert.NoFileExists(t, filepath.Join(dst, "SOURCE.json"))
+
+		gitPath, err := exec.LookPath("git")
+		require.NoError(t, err)
+		dstOK := t.TempDir()
+		code, _, stderr := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dstOK, "--git", gitPath)
+		assert.Equal(t, runtime.ExitOK, code, "stderr=%s", stderr)
+		assert.FileExists(t, filepath.Join(dstOK, "SOURCE.json"))
+
+		// Manifest write failure (manifest parent is a regular file).
+		dstMFBlock := t.TempDir()
+		writeCopyFile(t, dstMFBlock, "mfdir", "blocker\n")
+		mfBlockCfg := writeCopyFile(t, dstMFBlock, "mf-block.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: suites",
+			"targetDir: copied",
+			"manifest: mfdir/SOURCE.json",
+			"files:",
+			"  - from: bootstrap.yaml",
+		}, "\n")+"\n")
+		code, stdout, _ = runGoldenCopy("--config", mfBlockCfg, "--source", src, "--root", dstMFBlock)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout, "FAIL mfdir/SOURCE.json")
+
+		// Check mode against empty destination, symlink destination file, symlink parent, and missing source.
+		dstEmpty := t.TempDir()
+		nestedCfg := writeCopyFile(t, dstEmpty, "nested.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: suites",
+			"targetDir: a/b",
+			"manifest: a/SOURCE.json",
+			"files:",
+			"  - from: nested/spec.yaml",
+			"    to: deep/spec.yaml",
+		}, "\n")+"\n")
+		code, stdout, _ = runGoldenCopy("--config", nestedCfg, "--source", src, "--root", dstEmpty, "--check")
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout, "missing destination file")
+
+		if goruntime.GOOS != "windows" {
+			dstChkSym := t.TempDir()
+			extDir := t.TempDir()
+			extFile := writeCopyFile(t, extDir, "f.yaml", "x\n")
+			require.NoError(t, os.Symlink(extDir, filepath.Join(dstChkSym, "a")))
+			code, stdout, _ = runGoldenCopy("--config", nestedCfg, "--source", src, "--root", dstChkSym, "--check")
+			assert.Equal(t, runtime.ExitFailure, code)
+			assert.Contains(t, stdout, "not a real directory")
+
+			dstChkFileSym := t.TempDir()
+			require.NoError(t, os.MkdirAll(filepath.Join(dstChkFileSym, "a/b/deep"), 0o750))
+			require.NoError(t, os.Symlink(extFile, filepath.Join(dstChkFileSym, "a/b/deep/spec.yaml")))
+			code, stdout, _ = runGoldenCopy("--config", nestedCfg, "--source", src, "--root", dstChkFileSym, "--check")
+			assert.Equal(t, runtime.ExitFailure, code)
+			assert.Contains(t, stdout, "not a regular file")
+		}
+
+		missSrcCfg := writeCopyFile(t, dstEmpty, "miss.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: suites",
+			"targetDir: copied",
+			"manifest: SOURCE.json",
+			"files:",
+			"  - from: does-not-exist.yaml",
+		}, "\n")+"\n")
+		code, stdout, _ = runGoldenCopy("--config", missSrcCfg, "--source", src, "--root", dstEmpty, "--check")
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stdout, "not a tracked regular file")
+
+		// Non-git source and sourceSubdir "." both handled cleanly.
+		notGit := t.TempDir()
+		dotCfg := writeCopyFile(t, dstEmpty, "dot.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: .",
+			"targetDir: copied",
+			"manifest: SOURCE.json",
+			"files:",
+			"  - from: suites/bootstrap.yaml",
+		}, "\n")+"\n")
+		code, _, _ = runGoldenCopy("--config", dotCfg, "--source", notGit, "--root", dstEmpty)
+		assert.Equal(t, runtime.ExitFailure, code)
+		code, _, stderr = runGoldenCopy("--config", dotCfg, "--source", src, "--root", t.TempDir())
+		assert.Equal(t, runtime.ExitOK, code, "stderr=%s", stderr)
 	})
 
 	t.Run("refuses dirty source checkout under sourceSubdir", func(t *testing.T) {
@@ -189,9 +464,19 @@ func TestGoldenCopy(t *testing.T) {
 				wantErr: "sourceSubdir",
 			},
 			{
+				name:    "absolute targetDir",
+				yaml:    "repository: r\ntargetDir: /tmp/d\nmanifest: m.json\nfiles:\n  - from: a\n",
+				wantErr: "targetDir",
+			},
+			{
 				name:    "escaping targetDir",
 				yaml:    "repository: r\ntargetDir: ../d\nmanifest: m.json\nfiles:\n  - from: a\n",
 				wantErr: "targetDir",
+			},
+			{
+				name:    "absolute manifest",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: /tmp/m.json\nfiles:\n  - from: a\n",
+				wantErr: "manifest",
 			},
 			{
 				name:    "escaping manifest",
@@ -214,14 +499,44 @@ func TestGoldenCopy(t *testing.T) {
 				wantErr: "invalid base64",
 			},
 			{
+				name:    "empty decoded base64",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nreplacements:\n  - findBase64: \"\\n\"\n    replace: X\nfiles:\n  - from: a\n",
+				wantErr: "decodes to empty string",
+			},
+			{
 				name:    "duplicate destination",
 				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: a\n    to: same\n  - from: b\n    to: same\n",
+				wantErr: "duplicate destination path",
+			},
+			{
+				name:    "normalized duplicate destination",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: a\n    to: same\n  - from: b\n    to: ./same\n",
+				wantErr: "duplicate destination path",
+			},
+			{
+				name:    "manifest collides with destination",
+				yaml:    "repository: r\ntargetDir: copied\nmanifest: copied/SOURCE.json\nfiles:\n  - from: a\n    to: SOURCE.json\n",
 				wantErr: "duplicate destination path",
 			},
 			{
 				name:    "escaping file from",
 				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: ../a\n",
 				wantErr: "from",
+			},
+			{
+				name:    "absolute file from",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: /etc/passwd\n",
+				wantErr: "from",
+			},
+			{
+				name:    "escaping file to",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: a\n    to: ../escape\n",
+				wantErr: "to",
+			},
+			{
+				name:    "absolute file to",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: a\n    to: /tmp/escape\n",
+				wantErr: "to",
 			},
 		}
 
