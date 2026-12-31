@@ -15,7 +15,8 @@ import (
 
 // Cmd groups all Go-specific toolkit subcommands.
 type Cmd struct {
-	PGO       PGOCmd              `cmd:"" help:"Go profile-guided optimisation helpers (changed, validate)."`
+	PGO       PGOCmd              `cmd:"" help:"Go profile-guided optimisation helpers (changed, validate, check, overlap, collect, bench, pr-body, open-pr)."`
+	AntlrGen  AntlrGenCmd         `cmd:"" help:"Download verified ANTLR jar, generate Go parser in Docker, strip dummy gotos, and gofmt." name:"antlr-gen"`
 	Lint      lint.Cmd            `cmd:"" help:"Scope linting to changed Go packages and go.mod-impacted packages."`
 	Shard     shard.Cmd           `cmd:"" help:"Partition Go packages, tests, and build-tag test groups across shards."`
 	Coverage  GoCoverageCmd       `cmd:"" help:"Merge and report Go coverage profiles and check PR merge tree."`

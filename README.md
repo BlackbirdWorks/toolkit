@@ -1,6 +1,6 @@
 # BlackbirdWorks Toolkit
 
-A single Go CLI (`toolkit`) and 14 reusable composite GitHub Actions for Go and Rust CI/CD pipelines.
+A single Go CLI (`toolkit`) and 15 reusable composite GitHub Actions for Go and Rust CI/CD pipelines.
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/blackbirdworks/toolkit.svg)](https://pkg.go.dev/github.com/blackbirdworks/toolkit)
 
@@ -50,7 +50,9 @@ To build from source instead of downloading a release binary, pass `version: sou
 | Sharding | `shard packages\|tests\|groups` | Deterministic round-robin or LOC-balanced sharding for Go packages and tests |
 | Linting | `lint changed\|modimpact` | Targeted linting for changed files and Go module impact detection |
 | Fuzzing | `fuzz list\|run\|corpus merge` | Discovers and runs Go/Rust fuzz targets with corpus minimization and merging |
-| PGO | `rust pgo ...`, `go pgo ...` | Profile-guided optimization workflows (`instrument`, `train`, `merge`, `validate`, `ship`) |
+| PGO | `rust pgo ...`, `go pgo ...` | Profile-guided optimization workflows (`collect`, `changed`, `validate`, `check`, `overlap`, `bench`, `pr-body`, `open-pr`, `instrument`, `train`, `merge`, `ship`) |
+| Parser generation | `go antlr-gen` | Downloads SHA-256-verified ANTLR jar, runs pinned Docker image, and optionally strips dummy gotos (`--strip-file`) and formats Go output (`--format`) |
+| Driver checks | `driver-check` | Verifies `ofrep-providers` driver images concurrently against the HTTP/WebSocket contract (and lockfile SDK versions when `--lock` or `--root` is provided) |
 | Releases | `release plan\|preflight\|publish\|verify-files\|verify-images\|prune` | Semver/fixed-major planning, draft publishing, cosign & attestation verification, image tagging |
 | Checks | `check gosum\|changes\|dockerfiles\|action-pins\|sbom\|sarif-normalize` | Verifies `go.sum`, pinned SHAs, exact SPDX SBOMs, Dockerfiles, and SARIF output |
 | Docker & Cache | `docker pull\|platform-digest\|verify-image\|verify-archives`, `cache trim\|cleanup` | Container pulling, verification, and CI cache cleanup |
@@ -74,6 +76,7 @@ Top-level aliases (`toolkit pgo ...`) remain available alongside the grouped `to
 - `BlackbirdWorks/toolkit/actions/pr-comment`
 - `BlackbirdWorks/toolkit/actions/release-plan`
 - `BlackbirdWorks/toolkit/actions/retry`
+- `BlackbirdWorks/toolkit/actions/go-cache-trim`
 - `BlackbirdWorks/toolkit/actions/setup`
 - `BlackbirdWorks/toolkit/actions/setup-go-env`
 - `BlackbirdWorks/toolkit/actions/shard`

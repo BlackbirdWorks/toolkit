@@ -63,7 +63,9 @@ func TestLCOVMergeAndReport(t *testing.T) {
 			fullBuf.WriteString("DA:" + string(rune('0'+n)) + ",1\n")
 		}
 		fullBuf.WriteString("DA:10,0\nend_of_record\n")
-		fullBuf.WriteString("SF:/w/crates/b/src/low.rs\nDA:4,2\nDA:5,0\nDA:8,0\nDA:9,1\nDA:12,0\nDA:13,1\nDA:20,0\nDA:21,0\nend_of_record\n")
+		fullBuf.WriteString(
+			"SF:/w/crates/b/src/low.rs\nDA:4,2\nDA:5,0\nDA:8,0\nDA:9,1\nDA:12,0\nDA:13,1\nDA:20,0\nDA:21,0\nend_of_record\n",
+		)
 		fullBuf.WriteString("SF:/w/crates/semaffore-testhelpers/src/lib.rs\nDA:1,0\nDA:2,1\nend_of_record\n")
 		fullBuf.WriteString("SF:/w/fuzz/src/lib.rs\nDA:1,0\nend_of_record\n")
 
@@ -144,6 +146,37 @@ func TestLCOVMergeAndReport(t *testing.T) {
 			Format:   "lcov",
 		}).Run(rt)
 		require.Error(t, err)
+	})
+
+	t.Run("accepts signed +N and -0 DA line numbers and rejects -1", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		okPath := writeFile(t, dir, "signed.info", "SF:a.rs\nDA:+5,2\nDA:-0,1\nend_of_record\n")
+		files, err := coverage.ReadLCOVFiles([]string{okPath})
+		require.NoError(t, err)
+		assert.Equal(t, uint64(2), files["a.rs"][5])
+		assert.Equal(t, uint64(1), files["a.rs"][0])
+
+		badPath := writeFile(t, dir, "neg.info", "SF:a.rs\nDA:-1,1\nend_of_record\n")
+		_, err = coverage.ReadLCOVFiles([]string{badPath})
+		require.Error(t, err)
+	})
+
+	t.Run("reports lowest-index error when multiple LCOV files fail", func(t *testing.T) {
+		t.Parallel()
+
+		dir := t.TempDir()
+		var bigBuf strings.Builder
+		bigBuf.WriteString("SF:big.rs\n")
+		for i := 1; i <= 5000; i++ {
+			bigBuf.WriteString("DA:" + formatInt(i) + ",1\n")
+		}
+		bigBuf.WriteString("DA:bad\nend_of_record\n")
+		p1 := writeFile(t, dir, "bad1.info", bigBuf.String())
+		p2 := writeFile(t, dir, "bad2.info", "SF:s.rs\nDA:bad\nend_of_record\n")
+		_, err := coverage.ReadLCOVFiles([]string{p1, p2})
+		require.ErrorContains(t, err, "bad1.info")
 	})
 
 	t.Run("truncates 89.95 percent to 89.9 percent", func(t *testing.T) {

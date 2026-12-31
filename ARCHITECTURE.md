@@ -53,7 +53,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | Group | Subcommands |
 |---|---|
 | `toolkit rust` | `pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure`, `fuzz list\|run\|corpus merge`, `coverage merge\|report\|test`, `export-binaries`, `import-binary`, `auditable` |
-| `toolkit go` | `pgo changed\|validate`, `lint changed\|modimpact`, `shard packages\|tests\|groups`, `coverage merge\|report\|check-head`, `fuzz list\|run`, `setup-env`, `cache-trim`, `check gosum\|sarif-normalize` |
+| `toolkit go` | `pgo changed\|validate\|check\|overlap\|collect\|bench\|pr-body\|open-pr`, `antlr-gen`, `lint changed\|modimpact`, `shard packages\|tests\|groups`, `coverage merge\|report\|check-head`, `fuzz list\|run`, `setup-env`, `cache-trim`, `check gosum\|sarif-normalize` |
 
 ## CLI Command Reference
 
@@ -65,7 +65,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit coverage check-head` | `semaphore/ci.yml` PR merge-tree check |
 | `toolkit rust coverage test <job>` | `semaffore/.github/ci-scripts/coverage.sh` (one instrumented `cargo llvm-cov` job to one lcov file: the whole workspace, the test files gated by a cargo feature, or an external command under `cargo llvm-cov show-env`; `--config`, `--out`, `--json`) |
 | `toolkit rust auditable <command> [args...]` | `semaffore/.github/ci-scripts/auditable-cargo.sh` (`cargo auditable <command> [args...]`, for a release tool's build `tool`; also invoked via a `toolkit-cargo-auditable` symlink) |
-| `toolkit check secrets-selftest` | `semaffore/.github/ci-scripts/secrets-selftest.sh` (plants the shapes of `--config`, requires a gitleaks finding for each and for every rule matching `requireRules`, and none in the `clean` files; `--json`) |
+| `toolkit check secrets-selftest` | `semaffore/.github/ci-scripts/secrets-selftest.sh` and `semaphore/.github/ci-scripts/secrets-selftest.sh` (concurrent positive/negative gitleaks scans, `--check-gosum`, `--json`) |
 | `toolkit shard packages` | `gopherstack/ci.yml` unit chunking, `gopherstack/scripts/lint-shard.sh` |
 | `toolkit shard tests` | `gopherstack/ci.yml` integration/terraform test chunking (emits `^$` and `count=0` for empty shards) |
 | `toolkit shard groups list\|check` | `semaphore/.github/ci-scripts/test-pkgs.sh` |
@@ -74,7 +74,9 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit fuzz list\|run` | Go & Rust fuzz target discovery and execution (`--config`, `--keep-dir`, auto `-dict=`, `--minimise` (a failed replace or bound of the kept corpus is an error naming the step; the old corpus stays; `-> kept N inputs of T, B bytes` on success), `--max-kept-bytes`, duration bounds, preserves `RUSTUP_TOOLCHAIN`) |
 | `toolkit fuzz corpus merge` | Replace only per-target corpus directories present in `--from` inside `--into` |
 | `toolkit rust pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure` | `semaffore/.github/ci-scripts/pgo-train.sh` (also aliased at `toolkit pgo ...`) |
-| `toolkit go pgo changed\|validate` | Byte-for-byte Go PGO profile diff and `go tool pprof` validation |
+| `toolkit go pgo changed\|validate\|check\|overlap\|collect\|bench\|pr-body\|open-pr` | `semaphore/.github/ci-scripts/pgo.sh`, `pgo-open-pr.sh`, `pgo-pr-body.sh` (concurrent `overlap` and `bench` compilation/`benchstat`) |
+| `toolkit go antlr-gen` | `semaphore/rules/parser/gen.sh` (atomic SHA-256-verified jar download, pinned Docker image via `TOOLKIT_DOCKER`, unreachable goto stripping, `gofmt`) |
+| `toolkit driver-check` | `ofrep-providers/selfcheck/selfcheck.py` (embedded JSON fixtures, RFC 6455 WebSocket relay isolated per kind API key, concurrent kind checks by default, lockfile verification for Go/JS/Python/Java/.NET) |
 | `toolkit step soft` | `semaffore/.github/ci-scripts/pgo-step.sh` (streams output, records `cause=`, preserves exit status; `--log FILE` keeps a copy of stdout) |
 | `toolkit step report` | `semaffore/.github/ci-scripts/pgo-report.sh` (warnings, summary lines, `failed=` output; never fails job) |
 | `toolkit tool install` | Manifest-driven, SHA-256-verified binary/tree installer (`.tar.gz`, `.tar.xz`, `.zip`, raw; supports `version_file`/`version_regex` and `checksums_url`) |

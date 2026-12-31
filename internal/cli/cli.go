@@ -18,6 +18,7 @@ import (
 	"github.com/blackbirdworks/toolkit/internal/coverage"
 	"github.com/blackbirdworks/toolkit/internal/dependabot"
 	"github.com/blackbirdworks/toolkit/internal/docker"
+	"github.com/blackbirdworks/toolkit/internal/drivercheck"
 	"github.com/blackbirdworks/toolkit/internal/fuzz"
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/ghcmd"
@@ -78,28 +79,29 @@ func (helpFlag) BeforeReset(ctx *kong.Context) error {
 }
 
 type rootCLI struct {
-	Help       helpFlag       `help:"Show context-sensitive help." name:"help" short:"h"`
-	Version    versionFlag    `help:"Print version information and exit." name:"version" short:"v"`
-	Rust       rust.Cmd       `cmd:"" help:"Rust-specific CI helpers (pgo, fuzz, coverage)." name:"rust"`
-	Go         golang.Cmd     `cmd:"" help:"Go-specific CI helpers (pgo, lint, shard, coverage, fuzz, setup-env, cache-trim, check)." name:"go"`
-	Step       step.Cmd       `cmd:"" help:"Soft-failing step runner and warning/summary reporter."`
-	Tool       tool.Cmd       `cmd:"" help:"Install pinned, checksum-verified release binaries from a manifest."`
-	Runner     runner.Cmd     `cmd:"" help:"Hosted runner maintenance (swap files and disk cleanup)."`
-	PGO        rust.PGOCmd    `cmd:"" help:"Rust profile-guided optimisation (alias for 'rust pgo')." name:"pgo"`
-	CiOk       ciok.Cmd       `cmd:"" help:"Evaluate GitHub Actions needs JSON as a single required check." name:"ci-ok"`
-	Coverage   coverage.Cmd   `cmd:"" help:"Merge Go/LCOV coverage profiles, write reports/Cobertura XML, and enforce floors."`
-	Shard      shard.Cmd      `cmd:"" help:"Partition Go packages, tests, and build-tag test groups across shards."`
-	Lint       lint.Cmd       `cmd:"" help:"Scope linting to changed Go packages and go.mod-impacted packages."`
-	Fuzz       fuzz.Cmd       `cmd:"" help:"Discover and run Go and Rust fuzz targets."`
-	Release    release.Cmd    `cmd:"" help:"Release planning, tagging, image tags, version checks, and GHCR cleanup."`
-	Dependabot dependabot.Cmd `cmd:"" help:"Validate Dependabot updates for safe auto-merge."`
-	Check      check.Cmd      `cmd:"" help:"Repository checks: go.sum shape, path changes, and Dockerfiles."`
-	Retry      retry.Cmd      `cmd:"" help:"Retry a command with backoff and preserve its exit code."`
-	Docker     docker.Cmd     `cmd:"" help:"Parallel image pulls and multi-arch image/archive verification."`
-	Cache      cache.Cmd      `cmd:"" help:"Trim local GOCACHE and clean superseded GitHub Actions caches."`
-	GitHub     ghcmd.Cmd      `cmd:"" help:"GitHub automation helpers (PR comments, issue sync, Go runner env)." name:"github"`
-	Golden     golden.Cmd     `cmd:"" help:"Golden fixture checks."`
-	Bench      bench.Cmd      `cmd:"" help:"Benchmark comparison, proving measurements, and PGO training workload."`
+	Help        helpFlag        `help:"Show context-sensitive help." name:"help" short:"h"`
+	Version     versionFlag     `help:"Print version information and exit." name:"version" short:"v"`
+	Rust        rust.Cmd        `cmd:"" help:"Rust-specific CI helpers (pgo, fuzz, coverage)." name:"rust"`
+	Go          golang.Cmd      `cmd:"" help:"Go-specific CI helpers (pgo, lint, shard, coverage, fuzz, setup-env, cache-trim, check)." name:"go"`
+	Step        step.Cmd        `cmd:"" help:"Soft-failing step runner and warning/summary reporter."`
+	Tool        tool.Cmd        `cmd:"" help:"Install pinned, checksum-verified release binaries from a manifest."`
+	Runner      runner.Cmd      `cmd:"" help:"Hosted runner maintenance (swap files and disk cleanup)."`
+	PGO         rust.PGOCmd     `cmd:"" help:"Rust profile-guided optimisation (alias for 'rust pgo')." name:"pgo"`
+	CiOk        ciok.Cmd        `cmd:"" help:"Evaluate GitHub Actions needs JSON as a single required check." name:"ci-ok"`
+	Coverage    coverage.Cmd    `cmd:"" help:"Merge Go/LCOV coverage profiles, write reports/Cobertura XML, and enforce floors."`
+	Shard       shard.Cmd       `cmd:"" help:"Partition Go packages, tests, and build-tag test groups across shards."`
+	Lint        lint.Cmd        `cmd:"" help:"Scope linting to changed Go packages and go.mod-impacted packages."`
+	Fuzz        fuzz.Cmd        `cmd:"" help:"Discover and run Go and Rust fuzz targets."`
+	Release     release.Cmd     `cmd:"" help:"Release planning, tagging, image tags, version checks, and GHCR cleanup."`
+	Dependabot  dependabot.Cmd  `cmd:"" help:"Validate Dependabot updates for safe auto-merge."`
+	Check       check.Cmd       `cmd:"" help:"Repository checks: go.sum shape, path changes, and Dockerfiles."`
+	Retry       retry.Cmd       `cmd:"" help:"Retry a command with backoff and preserve its exit code."`
+	Docker      docker.Cmd      `cmd:"" help:"Parallel image pulls and multi-arch image/archive verification."`
+	Cache       cache.Cmd       `cmd:"" help:"Trim local GOCACHE and clean superseded GitHub Actions caches."`
+	GitHub      ghcmd.Cmd       `cmd:"" help:"GitHub automation helpers (PR comments, issue sync, Go runner env)." name:"github"`
+	Golden      golden.Cmd      `cmd:"" help:"Golden fixture checks."`
+	Bench       bench.Cmd       `cmd:"" help:"Benchmark comparison, proving measurements, and PGO training workload."`
+	DriverCheck drivercheck.Cmd `cmd:"" help:"Verify an ofrep-providers driver image against the HTTP driver contract." name:"driver-check"`
 }
 
 // Main parses args with Kong, dispatches the selected command, and returns a process exit code.
