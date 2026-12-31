@@ -201,9 +201,10 @@ func TestPackagesCmd(t *testing.T) {
 				writeFile(t, dir, "go.mod", "module example.com/single\n\ngo 1.24\n")
 				writeFile(t, dir, "a.go", "package single\nfunc A() {}")
 				writeFile(t, dir, "empty.go", "")
-				return shard.PackagesCmd{Strategy: "loc", Total: 1, Index: 0, Dir: dir}, ""
+				return shard.PackagesCmd{Strategy: "loc", Total: 1, Index: 0, Dir: dir, Check: true}, ""
 			},
-			wantStdoutAll: []string{"example.com/single"},
+			// a.go is one newline-ended line and one unterminated line; empty.go has none.
+			wantStdoutAll: []string{"shard 0: 1 packages, 2 LOC\n"},
 		},
 	}
 

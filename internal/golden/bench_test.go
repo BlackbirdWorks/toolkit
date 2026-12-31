@@ -97,6 +97,14 @@ func BenchmarkGoldenCopy(b *testing.B) {
 	}
 	rt := &runtime.Runtime{Ctx: context.Background(), Stdin: &bytes.Buffer{}, Stdout: io.Discard, Stderr: io.Discard}
 
+	// fill copies into dst so that a check does not depend on which benchmarks ran before it.
+	fill := func(b *testing.B) {
+		b.Helper()
+		if cErr := (&CopyCmd{Config: cfgPath, Source: src, Root: dst}).Run(rt); cErr != nil {
+			b.Fatal(cErr)
+		}
+	}
+
 	b.Run("CopySequential", func(b *testing.B) {
 		prev := goruntime.GOMAXPROCS(1)
 		defer goruntime.GOMAXPROCS(prev)
@@ -122,6 +130,7 @@ func BenchmarkGoldenCopy(b *testing.B) {
 	b.Run("CheckSequential", func(b *testing.B) {
 		prev := goruntime.GOMAXPROCS(1)
 		defer goruntime.GOMAXPROCS(prev)
+		fill(b)
 		b.ReportAllocs()
 		b.ResetTimer()
 		for b.Loop() {
@@ -132,6 +141,7 @@ func BenchmarkGoldenCopy(b *testing.B) {
 	})
 
 	b.Run("CheckParallel", func(b *testing.B) {
+		fill(b)
 		b.ReportAllocs()
 		b.ResetTimer()
 		for b.Loop() {
