@@ -60,6 +60,20 @@ func TestPackagesCmd(t *testing.T) {
 			wantStdoutAll: []string{"OK: 5 packages across 2 shards"},
 		},
 		{
+			name: "round-robin check prints the real line count",
+			setup: func(t *testing.T) (shard.PackagesCmd, string) {
+				t.Helper()
+				return shard.PackagesCmd{
+					Strategy: "round-robin",
+					Total:    1,
+					Check:    true,
+					Patterns: []string{"./..."},
+					Dir:      setupModule(t),
+				}, ""
+			},
+			wantStdoutAll: []string{"shard 0: 5 packages, 64 LOC\n"},
+		},
+		{
 			name: "round-robin strategy comma separator",
 			setup: func(t *testing.T) (shard.PackagesCmd, string) {
 				t.Helper()

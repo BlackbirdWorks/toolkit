@@ -69,7 +69,8 @@ func (c *PackagesCmd) Run(rt *runtime.Runtime) error {
 	if err != nil {
 		return fmt.Errorf("resolve dir %s: %w", c.Dir, err)
 	}
-	pkgs, err := listPackages(rt, dirAbs, tags, c.Patterns, c.Strategy == "loc")
+	// --check prints the lines of each shard whatever the strategy, so it counts them too.
+	pkgs, err := listPackages(rt, dirAbs, tags, c.Patterns, c.Strategy == "loc" || c.Check)
 	if err != nil {
 		return err
 	}
