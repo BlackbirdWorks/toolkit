@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,19 @@ func runGoldenCopy(args ...string) (int, string, string) {
 	code := cli.Main(context.Background(), full, strings.NewReader(""), &stdout, &stderr,
 		func(string) (string, bool) { return "", false }, cli.BuildInfo{Version: "test"})
 	return code, stdout.String(), stderr.String()
+}
+
+// cancelledOnceStaged is a context that is cancelled from the moment dir holds a temporary file.
+type cancelledOnceStaged struct {
+	context.Context
+	dir string
+}
+
+func (c cancelledOnceStaged) Err() error {
+	if staged, _ := filepath.Glob(filepath.Join(c.dir, ".*.tmp-*")); len(staged) > 0 {
+		return context.Canceled
+	}
+	return c.Context.Err()
 }
 
 func initCopySourceRepo(t *testing.T) (string, string, string) {
@@ -262,6 +276,72 @@ func TestGoldenCopy(t *testing.T) {
 				continue
 			}
 			assert.Equal(t, want, info.Mode().Perm(), name)
+		}
+	})
+
+	t.Run("a failed or cancelled write leaves the destination as it was", func(t *testing.T) {
+		t.Parallel()
+		src, _, _ := initCopySourceRepo(t)
+		const config = "repository: example/source\nsourceSubdir: suites\ntargetDir: copied\n" +
+			"manifest: copied/SOURCE.json\nfiles:\n  - from: z.yaml\n  - from: bootstrap.yaml\n  - from: nested/spec.yaml\n"
+
+		cases := []struct {
+			name    string
+			blocked bool // the destination of the second file is a folder
+			ctx     func(t *testing.T, dst string) context.Context
+			wantOut string
+			wantErr string
+		}{
+			{
+				name:    "second file cannot be written",
+				blocked: true,
+				ctx:     func(t *testing.T, _ string) context.Context { return t.Context() },
+				wantOut: "FAIL bootstrap.yaml (write: destination copied/bootstrap.yaml is not a regular file)",
+				wantErr: "1 golden copy check(s) failed",
+			},
+			{
+				name: "cancelled after the first file is staged",
+				ctx: func(t *testing.T, dst string) context.Context {
+					return cancelledOnceStaged{Context: t.Context(), dir: filepath.Join(dst, "copied")}
+				},
+				wantErr: "golden copy cancelled, nothing was written: context canceled",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				dst := t.TempDir()
+				cfgPath := writeCopyFile(t, dst, "copy.yaml", config)
+				writeCopyFile(t, dst, "copied/SOURCE.json", "old manifest\n")
+				want := []string{"copied", "copied/SOURCE.json", "copy.yaml"}
+				if tc.blocked {
+					require.NoError(t, os.Mkdir(filepath.Join(dst, "copied/bootstrap.yaml"), 0o750))
+					want = []string{"copied", "copied/SOURCE.json", "copied/bootstrap.yaml", "copy.yaml"}
+				}
+
+				var stdout, stderr bytes.Buffer
+				code := cli.Main(tc.ctx(t, dst),
+					[]string{"golden", "copy", "--config", cfgPath, "--source", src, "--root", dst},
+					strings.NewReader(""), &stdout, &stderr,
+					func(string) (string, bool) { return "", false }, cli.BuildInfo{Version: "test"})
+
+				assert.Equal(t, runtime.ExitFailure, code)
+				assert.Contains(t, stdout.String(), tc.wantOut)
+				assert.NotContains(t, stdout.String(), "copied ")
+				assert.Contains(t, stderr.String(), tc.wantErr)
+
+				var got []string
+				require.NoError(t, fs.WalkDir(os.DirFS(dst), ".", func(p string, _ fs.DirEntry, err error) error {
+					if p != "." {
+						got = append(got, p)
+					}
+					return err
+				}))
+				assert.ElementsMatch(t, want, got)
+				manifest, err := os.ReadFile(filepath.Join(dst, "copied/SOURCE.json"))
+				require.NoError(t, err)
+				assert.Equal(t, "old manifest\n", string(manifest))
+			})
 		}
 	})
 
@@ -590,6 +670,11 @@ func TestGoldenCopy(t *testing.T) {
 				name:    "manifest collides with destination",
 				yaml:    "repository: r\ntargetDir: copied\nmanifest: copied/SOURCE.json\nfiles:\n  - from: a\n    to: SOURCE.json\n",
 				wantErr: "duplicate destination path",
+			},
+			{
+				name:    "destination inside another destination",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: a\n  - from: b\n    to: a/b\n",
+				wantErr: `inside destination path "d/a"`,
 			},
 			{
 				name:    "escaping file from",

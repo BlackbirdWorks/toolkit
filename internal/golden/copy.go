@@ -17,7 +17,6 @@ import (
 	goruntime "runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 
 	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
@@ -328,37 +327,68 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 		return finishCopyReport(rt, c.JSON, rep)
 	}
 
-	// Phase 2: write all destination files atomically inside dstRoot.
-	var tempSeq atomic.Uint64
-	writeFailed := false
-	for _, p := range prepared {
-		dstRel := path.Clean(path.Join(cfg.TargetDir, p.to))
-		if wErr := writeFileAtomicInRoot(dstRoot, rootAbs, evalRootAbs, dstRel, p.data, p.mode, &tempSeq); wErr != nil {
-			writeFailed = true
-			rep.add(rt, c.JSON, stateFail, p.to, fmt.Sprintf("write: %v", wErr))
-			continue
-		}
-		rep.add(rt, c.JSON, "copied", p.to, p.digest)
+	// Phase 2: stage every file, then rename them all.
+	txn := &copyTxn{root: dstRoot, rootAbs: rootAbs, evalRootAbs: evalRootAbs}
+	defer txn.discard()
+	if err := stageCopy(rt, c.JSON, txn, &rep, cfg, prepared, manifestBytes); err != nil {
+		return &runtime.ExitError{Code: runtime.ExitFailure, Err: err}
+	}
+	if rep.Failed > 0 {
+		return finishCopyReport(rt, c.JSON, rep)
 	}
 
-	// Only write the manifest if every destination file succeeded.
-	if !writeFailed {
-		if wErr := writeFileAtomicInRoot(
-			dstRoot,
-			rootAbs,
-			evalRootAbs,
-			cfg.Manifest,
-			manifestBytes,
-			modeRegular,
-			&tempSeq,
-		); wErr != nil {
-			rep.add(rt, c.JSON, stateFail, cfg.Manifest, fmt.Sprintf("write: %v", wErr))
-		} else {
+	// The last staged file is the manifest, so it names the commit only once every file is in place.
+	for i, f := range txn.staged {
+		isManifest := i == len(prepared)
+		if rErr := txn.rename(f); rErr != nil {
+			name := cfg.Manifest
+			if !isManifest {
+				name = prepared[i].to
+			}
+			rep.add(rt, c.JSON, stateFail, name, fmt.Sprintf("write: %v", rErr))
+			break
+		}
+		if isManifest {
 			rep.add(rt, c.JSON, "manifest", cfg.Manifest, commit)
+		} else {
+			rep.add(rt, c.JSON, "copied", prepared[i].to, prepared[i].digest)
 		}
 	}
 
 	return finishCopyReport(rt, c.JSON, rep)
+}
+
+// stageCopy writes every destination file and then the manifest to temporary files, and reports each
+// one that cannot be written. It returns an error when the command is cancelled.
+func stageCopy(
+	rt *runtime.Runtime,
+	asJSON bool,
+	txn *copyTxn,
+	rep *copyReport,
+	cfg copyConfig,
+	prepared []preparedFile,
+	manifest []byte,
+) error {
+	cancelled := func() error {
+		if err := rt.Ctx.Err(); err != nil {
+			return fmt.Errorf("golden copy cancelled, nothing was written: %w", err)
+		}
+		return nil
+	}
+	for _, p := range prepared {
+		if err := cancelled(); err != nil {
+			return err
+		}
+		dstRel := path.Clean(path.Join(cfg.TargetDir, p.to))
+		if err := txn.stage(dstRel, p.data, p.mode); err != nil {
+			rep.add(rt, asJSON, stateFail, p.to, fmt.Sprintf("write: %v", err))
+		}
+	}
+	if err := txn.stage(cfg.Manifest, manifest, modeRegular); err != nil {
+		rep.add(rt, asJSON, stateFail, cfg.Manifest, fmt.Sprintf("write: %v", err))
+	}
+	// Nothing is renamed yet, and the renames are not interrupted.
+	return cancelled()
 }
 
 func runIndexed(n int, fn func(i int)) {
@@ -490,6 +520,14 @@ func loadCopyConfig(cfgPath string) (copyConfig, error) {
 		}
 		seenOut[fullOut] = true
 	}
+	// A destination inside another cannot be written: one would have to be both a file and a folder.
+	for out := range seenOut {
+		for dir := path.Dir(out); dir != "."; dir = path.Dir(dir) {
+			if seenOut[dir] {
+				return cfg, fmt.Errorf("%s: a destination path is inside destination path %q", cfgPath, dir)
+			}
+		}
+	}
 	return cfg, nil
 }
 
@@ -566,9 +604,11 @@ func checkNoSymlinkParents(root *os.Root, relDir string) error {
 	return nil
 }
 
-func ensureDirNoSymlinks(root *os.Root, relDir string) error {
+// ensureDirNoSymlinks creates relDir and returns the folders it had to make, outermost first.
+func ensureDirNoSymlinks(root *os.Root, relDir string) ([]string, error) {
+	var made []string
 	if relDir == "" || relDir == "." {
-		return nil
+		return nil, nil
 	}
 	prefix := ""
 	for _, seg := range strings.Split(relDir, "/") {
@@ -582,19 +622,23 @@ func ensureDirNoSymlinks(root *os.Root, relDir string) error {
 		}
 		info, err := root.Lstat(prefix)
 		if errors.Is(err, fs.ErrNotExist) {
-			if mkErr := root.Mkdir(prefix, 0o755); mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
-				return mkErr
+			mkErr := root.Mkdir(prefix, 0o755)
+			if mkErr != nil && !errors.Is(mkErr, fs.ErrExist) {
+				return made, mkErr
+			}
+			if mkErr == nil {
+				made = append(made, prefix)
 			}
 			continue
 		}
 		if err != nil {
-			return err
+			return made, err
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-			return fmt.Errorf("path component %s is not a real directory", prefix)
+			return made, fmt.Errorf("path component %s is not a real directory", prefix)
 		}
 	}
-	return nil
+	return made, nil
 }
 
 func readRegularFileInRoot(root *os.Root, relPath string) ([]byte, error) {
@@ -648,67 +692,92 @@ func checkFileInRoot(dstRoot *os.Root, relPath string, want []byte) writeOutcome
 	return writeOutcome{state: stateSame}
 }
 
-func writeFileAtomicInRoot(
-	dstRoot *os.Root,
-	rootAbs, evalRootAbs, relPath string,
-	data []byte,
-	mode os.FileMode,
-	tempSeq *atomic.Uint64,
-) error {
+// copyTxn holds destination files written under temporary names until every one of them is written.
+type copyTxn struct {
+	root        *os.Root
+	rootAbs     string
+	evalRootAbs string
+	staged      []stagedFile
+	madeDirs    []string
+	renamed     bool
+	seq         int
+}
+
+type stagedFile struct {
+	tmpRel string
+	dstRel string
+}
+
+// stage writes data to a temporary file beside relPath.
+func (t *copyTxn) stage(relPath string, data []byte, mode os.FileMode) error {
 	parentRel := path.Dir(relPath)
-	if err := ensureDirNoSymlinks(dstRoot, parentRel); err != nil {
+	made, err := ensureDirNoSymlinks(t.root, parentRel)
+	t.madeDirs = append(t.madeDirs, made...)
+	if err != nil {
 		return err
 	}
-	if info, err := dstRoot.Lstat(relPath); err == nil {
+	if info, lErr := t.root.Lstat(relPath); lErr == nil {
 		if !info.Mode().IsRegular() {
 			return fmt.Errorf("destination %s is not a regular file", relPath)
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return err
+	} else if !errors.Is(lErr, fs.ErrNotExist) {
+		return lErr
 	}
 
-	// Verify resolved parent directory remains inside rootAbs before os.Rename.
-	parentAbs := filepath.Join(rootAbs, filepath.FromSlash(parentRel))
+	// Verify resolved parent directory remains inside rootAbs before os.Chmod and os.Rename.
+	parentAbs := filepath.Join(t.rootAbs, filepath.FromSlash(parentRel))
 	evalParent, err := filepath.EvalSymlinks(parentAbs)
 	if err != nil {
 		return err
 	}
-	relFromRoot, err := filepath.Rel(evalRootAbs, evalParent)
+	relFromRoot, err := filepath.Rel(t.evalRootAbs, evalParent)
 	if err != nil || !filepath.IsLocal(relFromRoot) {
 		return fmt.Errorf("destination parent %s escapes root", parentRel)
 	}
 
-	tmpName := fmt.Sprintf(".%s.tmp-%d-%d", path.Base(relPath), os.Getpid(), tempSeq.Add(1))
-	tmpRel := tmpName
-	if parentRel != "." && parentRel != "" {
-		tmpRel = parentRel + "/" + tmpName
-	}
-	out, err := dstRoot.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	t.seq++
+	tmpRel := path.Join(parentRel, fmt.Sprintf(".%s.tmp-%d-%d", path.Base(relPath), os.Getpid(), t.seq))
+	out, err := t.root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}
+	t.staged = append(t.staged, stagedFile{tmpRel: tmpRel, dstRel: relPath})
 	_, wErr := out.Write(data)
-	clErr := out.Close()
+	if clErr := out.Close(); wErr == nil {
+		wErr = clErr
+	}
 	if wErr != nil {
-		_ = dstRoot.Remove(tmpRel)
 		return wErr
 	}
-	if clErr != nil {
-		_ = dstRoot.Remove(tmpRel)
-		return clErr
-	}
-	tmpAbs := filepath.Join(rootAbs, filepath.FromSlash(tmpRel))
-	dstAbs := filepath.Join(rootAbs, filepath.FromSlash(relPath))
 	// Chmod after create, so that the umask does not narrow the mode.
-	if cErr := os.Chmod(tmpAbs, mode); cErr != nil {
-		_ = dstRoot.Remove(tmpRel)
-		return cErr
+	return os.Chmod(t.abs(tmpRel), mode)
+}
+
+// rename moves one staged file over its destination.
+func (t *copyTxn) rename(f stagedFile) error {
+	if err := os.Rename(t.abs(f.tmpRel), t.abs(f.dstRel)); err != nil {
+		return err
 	}
-	if rErr := os.Rename(tmpAbs, dstAbs); rErr != nil {
-		_ = dstRoot.Remove(tmpRel)
-		return rErr
-	}
+	t.renamed = true
 	return nil
+}
+
+// discard removes the temporary files that were not renamed. When nothing was renamed, it also removes
+// the folders that staging made.
+func (t *copyTxn) discard() {
+	for _, f := range t.staged {
+		_ = t.root.Remove(f.tmpRel)
+	}
+	if t.renamed {
+		return
+	}
+	for i := len(t.madeDirs) - 1; i >= 0; i-- {
+		_ = t.root.Remove(t.madeDirs[i])
+	}
+}
+
+func (t *copyTxn) abs(rel string) string {
+	return filepath.Join(t.rootAbs, filepath.FromSlash(rel))
 }
 
 func applyCopyReplacements(in []byte, reps []copyReplacement) []byte {
