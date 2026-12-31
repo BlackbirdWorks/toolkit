@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -107,7 +108,13 @@ func (s *stubDriver) serveClientAction(w http.ResponseWriter, r *http.Request, k
 		return
 	}
 	if s.delay > 0 {
-		time.Sleep(s.delay)
+		timer := time.NewTimer(s.delay)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
 	}
 	switch action {
 	case "evaluate":
@@ -156,7 +163,13 @@ func (s *stubDriver) serveEvents(w http.ResponseWriter, r *http.Request, kind st
 				_, _ = w.Write([]byte(`{"events":[{"type":"configurationChanged"}],"last":2}`))
 				return
 			}
-			time.Sleep(10 * time.Millisecond)
+			timer := time.NewTimer(10 * time.Millisecond)
+			select {
+			case <-timer.C:
+			case <-r.Context().Done():
+				timer.Stop()
+				return
+			}
 		}
 		_, _ = w.Write([]byte(`{"events":[],"last":1}`))
 		return
@@ -375,6 +388,8 @@ func TestDriverCheckContract(t *testing.T) {
 		rt := &runtime.Runtime{Ctx: context.Background(), Stdout: io.Discard, Stderr: io.Discard}
 		err := (&drivercheck.Cmd{}).Run(rt)
 		assert.Equal(t, runtime.ExitUsage, runtime.ExitCodeOf(err))
+		err = (&drivercheck.Cmd{BaseURL: "http://127.0.0.1:1"}).Run(rt)
+		assert.Equal(t, runtime.ExitUsage, runtime.ExitCodeOf(err))
 	})
 
 	t.Run("version mismatch and missing kind fail with exit 1", func(t *testing.T) {
@@ -426,6 +441,7 @@ esac
 		cmd := &drivercheck.Cmd{
 			Image:         "ofrep-providers/test:local",
 			Docker:        fakeDocker,
+			SkipVersions:  true,
 			HealthTimeout: 2 * time.Second,
 			PollInterval:  0,
 		}
@@ -453,31 +469,56 @@ esac
 				driver: "go",
 				rel:    filepath.Join("go", "go.mod"),
 				body:   "require example.com/p v1.2.3\nrequire example.com/of v2.0.0\n",
-				prov:   drivercheck.ProviderInfo{Kind: "ofrep", SDK: "example.com/p", Version: "1.2.3", OpenFeature: drivercheck.LibraryInfo{SDK: "example.com/of", Version: "2.0.0"}},
+				prov: drivercheck.ProviderInfo{
+					Kind:        "ofrep",
+					SDK:         "example.com/p",
+					Version:     "1.2.3",
+					OpenFeature: drivercheck.LibraryInfo{SDK: "example.com/of", Version: "2.0.0"},
+				},
 			},
 			{
 				driver: "js",
 				rel:    filepath.Join("js", "package-lock.json"),
 				body:   `{"packages":{"node_modules/p":{"version":"1.2.3"},"node_modules/of":{"version":"2.0.0"}}}`,
-				prov:   drivercheck.ProviderInfo{Kind: "ofrep-server", SDK: "p", Version: "1.2.3", OpenFeature: drivercheck.LibraryInfo{SDK: "of", Version: "2.0.0"}},
+				prov: drivercheck.ProviderInfo{
+					Kind:        "ofrep-server",
+					SDK:         "p",
+					Version:     "1.2.3",
+					OpenFeature: drivercheck.LibraryInfo{SDK: "of", Version: "2.0.0"},
+				},
 			},
 			{
 				driver: "python",
 				rel:    filepath.Join("python", "requirements.txt"),
 				body:   "p==1.2.3\nof==2.0.0\n",
-				prov:   drivercheck.ProviderInfo{Kind: "ofrep", SDK: "p", Version: "1.2.3", OpenFeature: drivercheck.LibraryInfo{SDK: "of", Version: "2.0.0"}},
+				prov: drivercheck.ProviderInfo{
+					Kind:        "ofrep",
+					SDK:         "p",
+					Version:     "1.2.3",
+					OpenFeature: drivercheck.LibraryInfo{SDK: "of", Version: "2.0.0"},
+				},
 			},
 			{
 				driver: "java",
 				rel:    filepath.Join("java", "pom.xml"),
 				body:   `<project><dependencies><dependency><groupId>g</groupId><artifactId>p</artifactId><version>1.2.3</version></dependency><dependency><groupId>g</groupId><artifactId>of</artifactId><version>2.0.0</version></dependency></dependencies></project>`,
-				prov:   drivercheck.ProviderInfo{Kind: "ofrep", SDK: "g:p", Version: "1.2.3", OpenFeature: drivercheck.LibraryInfo{SDK: "g:of", Version: "2.0.0"}},
+				prov: drivercheck.ProviderInfo{
+					Kind:        "ofrep",
+					SDK:         "g:p",
+					Version:     "1.2.3",
+					OpenFeature: drivercheck.LibraryInfo{SDK: "g:of", Version: "2.0.0"},
+				},
 			},
 			{
 				driver: "dotnet",
 				rel:    filepath.Join("dotnet", "packages.lock.json"),
 				body:   `{"dependencies":{"net11.0":{"p":{"resolved":"1.2.3"},"of":{"resolved":"2.0.0"}}}}`,
-				prov:   drivercheck.ProviderInfo{Kind: "ofrep", SDK: "p", Version: "1.2.3", OpenFeature: drivercheck.LibraryInfo{SDK: "of", Version: "2.0.0"}},
+				prov: drivercheck.ProviderInfo{
+					Kind:        "ofrep",
+					SDK:         "p",
+					Version:     "1.2.3",
+					OpenFeature: drivercheck.LibraryInfo{SDK: "of", Version: "2.0.0"},
+				},
 			},
 		}
 		for _, tc := range cases {
@@ -526,7 +567,11 @@ esac
 				name: "malformed body not 400 and invalid version",
 				handler: func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/v1/health" {
-						_, _ = w.Write([]byte(`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"not-a-ver","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"not-a-ver","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
 						return
 					}
 					w.WriteHeader(http.StatusOK)
@@ -537,7 +582,11 @@ esac
 				name: "create fails",
 				handler: func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/v1/health" {
-						_, _ = w.Write([]byte(`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
 						return
 					}
 					if r.URL.Path == "/v1/clients/bad" {
@@ -554,7 +603,11 @@ esac
 				handler: func(w http.ResponseWriter, r *http.Request) {
 					switch {
 					case r.URL.Path == "/v1/health":
-						_, _ = w.Write([]byte(`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
 					case r.URL.Path == "/v1/clients/bad":
 						w.WriteHeader(http.StatusBadRequest)
 						_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
@@ -573,7 +626,11 @@ esac
 				handler: func(w http.ResponseWriter, r *http.Request) {
 					switch {
 					case r.URL.Path == "/v1/health":
-						_, _ = w.Write([]byte(`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
 					case r.URL.Path == "/v1/clients/bad":
 						w.WriteHeader(http.StatusBadRequest)
 						_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
@@ -594,7 +651,11 @@ esac
 				handler: func(w http.ResponseWriter, r *http.Request) {
 					switch {
 					case r.URL.Path == "/v1/health":
-						_, _ = w.Write([]byte(`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
 					case r.URL.Path == "/v1/clients/bad":
 						w.WriteHeader(http.StatusBadRequest)
 						_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
@@ -623,7 +684,11 @@ esac
 				handler: func(w http.ResponseWriter, r *http.Request) {
 					switch {
 					case r.URL.Path == "/v1/health":
-						_, _ = w.Write([]byte(`{"driver":"go","providers":[{"kind":"goff-inprocess","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"goff-inprocess","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
 					case r.URL.Path == "/v1/clients/bad":
 						w.WriteHeader(http.StatusBadRequest)
 						_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
@@ -648,7 +713,11 @@ esac
 				handler: func(w http.ResponseWriter, r *http.Request) {
 					switch {
 					case r.URL.Path == "/v1/health":
-						_, _ = w.Write([]byte(`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
 					case r.URL.Path == "/v1/clients/bad":
 						w.WriteHeader(http.StatusBadRequest)
 						_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
@@ -679,7 +748,11 @@ esac
 			{
 				name: "unknown driver in --root fails with error",
 				handler: func(w http.ResponseWriter, _ *http.Request) {
-					_, _ = w.Write([]byte(`{"driver":"unknown","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+					_, _ = w.Write(
+						[]byte(
+							`{"driver":"unknown","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+						),
+					)
 				},
 				wantErr: true,
 			},
@@ -703,6 +776,7 @@ esac
 					cmd.Root = ""
 				} else if tc.name != "unknown driver in --root fails with error" {
 					cmd.Root = ""
+					cmd.SkipVersions = true
 				}
 				err := cmd.Run(rt)
 				require.Error(t, err)
@@ -731,6 +805,7 @@ esac
 		err := (&drivercheck.Cmd{
 			Image:         "ofrep-providers/test:local",
 			Docker:        unhealthy,
+			SkipVersions:  true,
 			HealthTimeout: 2 * time.Second,
 		}).Run(rt)
 		require.ErrorContains(t, err, "unhealthy")
@@ -739,8 +814,9 @@ esac
 		failStart := filepath.Join(dir, "docker-fail")
 		testhelpers.WriteExec(t, failStart, "#!/bin/sh\necho 'no image' >&2\nexit 1\n")
 		err = (&drivercheck.Cmd{
-			Image:  "ofrep-providers/missing:local",
-			Docker: failStart,
+			Image:        "ofrep-providers/missing:local",
+			Docker:       failStart,
+			SkipVersions: true,
 		}).Run(rt)
 		require.ErrorContains(t, err, "start container")
 
@@ -756,6 +832,7 @@ esac
 		err = (&drivercheck.Cmd{
 			Image:         "ofrep-providers/exited:local",
 			Docker:        exited,
+			SkipVersions:  true,
 			HealthTimeout: 2 * time.Second,
 		}).Run(rt)
 		require.ErrorContains(t, err, "exited")
@@ -772,6 +849,7 @@ esac
 		err = (&drivercheck.Cmd{
 			Image:         "ofrep-providers/slow:local",
 			Docker:        timeoutDocker,
+			SkipVersions:  true,
 			HealthTimeout: 30 * time.Millisecond,
 			PollInterval:  10 * time.Millisecond,
 		}).Run(rt)
@@ -780,7 +858,11 @@ esac
 		// Invalid SDK version format in lockfile comparison.
 		badVerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/v1/health" {
-				_, _ = w.Write([]byte(`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"v1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+				_, _ = w.Write(
+					[]byte(
+						`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"v1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+					),
+				)
 				return
 			}
 			w.WriteHeader(http.StatusBadRequest)
@@ -806,7 +888,11 @@ esac
 		makeHandler := func(kind string, opts func(w http.ResponseWriter, r *http.Request) bool) http.HandlerFunc {
 			return func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v1/health" {
-					_, _ = w.Write([]byte(`{"driver":"js","providers":[{"kind":"` + kind + `","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+					_, _ = w.Write(
+						[]byte(
+							`{"driver":"js","providers":[{"kind":"` + kind + `","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+						),
+					)
 					return
 				}
 				if r.URL.Path == "/v1/clients/bad" {
@@ -1052,7 +1138,11 @@ esac
 					if strings.HasSuffix(r.URL.Path, "/evaluate") {
 						raw, _ := io.ReadAll(r.Body)
 						if strings.Contains(string(raw), `"num"`) {
-							forward(*cfg, "/ofrep/v1/evaluate/flags/selfcheck-flag", []byte(`{"context":{"targetingKey":"alice"}}`))
+							forward(
+								*cfg,
+								"/ofrep/v1/evaluate/flags/selfcheck-flag",
+								[]byte(`{"context":{"targetingKey":"alice"}}`),
+							)
 						}
 						_, _ = w.Write([]byte(`{"value":true}`))
 						return true
@@ -1086,6 +1176,10 @@ esac
 				override: func(cfg *drivercheck.CreateRequest, w http.ResponseWriter, r *http.Request) bool {
 					if r.URL.Path == "/v1/clients/ofrep-server-refused" {
 						_, _ = w.Write([]byte(`{"ready":true}`))
+						return true
+					}
+					if r.URL.Path == "/v1/clients/ofrep-server-refused/evaluate" {
+						_, _ = w.Write([]byte(`{"value":true}`))
 						return true
 					}
 					if strings.HasSuffix(r.URL.Path, "/evaluate") {
@@ -1224,6 +1318,7 @@ esac
 				rt := &runtime.Runtime{Ctx: context.Background(), Stdout: &stdout, Stderr: io.Discard}
 				err := (&drivercheck.Cmd{
 					BaseURL:      srv.URL,
+					SkipVersions: true,
 					LongPollMs:   20,
 					EventTimeout: 60 * time.Millisecond,
 					FlipDelay:    5 * time.Millisecond,
@@ -1248,6 +1343,7 @@ esac
 		rt := &runtime.Runtime{Ctx: context.Background(), Stdout: io.Discard, Stderr: io.Discard}
 		err := (&drivercheck.Cmd{
 			BaseURL:      srv.URL,
+			SkipVersions: true,
 			ProvidersOut: filepath.Join(t.TempDir(), "missing-dir", "providers.json"),
 			LongPollMs:   20,
 			EventTimeout: 2 * time.Second,
@@ -1290,11 +1386,12 @@ esac
 			t.Run(stage, func(t *testing.T) {
 				t.Parallel()
 				kind := "ofrep-server"
-				if stage == "events" || stage == "eval-after" {
+				switch stage {
+				case "events", "eval-after":
 					kind = "goff-inprocess"
-				} else if stage == "context-change" {
+				case "context-change":
 					kind = "ofrep-web"
-				} else if stage == "track" || stage == "track-wrong-kind" {
+				case "track", "track-wrong-kind":
 					kind = "goff"
 				}
 				var mu sync.Mutex
@@ -1302,7 +1399,11 @@ esac
 				var evalCount int
 				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					if r.URL.Path == "/v1/health" {
-						_, _ = w.Write([]byte(`{"driver":"js","providers":[{"kind":"` + kind + `","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`))
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"js","providers":[{"kind":"` + kind + `","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
 						return
 					}
 					if r.URL.Path == "/v1/clients/bad" {
@@ -1442,15 +1543,381 @@ esac
 					}
 				}))
 				defer srv.Close()
-				rt := &runtime.Runtime{Ctx: context.Background(), Stdout: io.Discard, Stderr: io.Discard}
+				var stdout bytes.Buffer
+				rt := &runtime.Runtime{Ctx: context.Background(), Stdout: &stdout, Stderr: io.Discard}
 				err := (&drivercheck.Cmd{
 					BaseURL:      srv.URL,
+					SkipVersions: true,
 					LongPollMs:   20,
 					EventTimeout: 60 * time.Millisecond,
 					FlipDelay:    5 * time.Millisecond,
 				}).Run(rt)
 				require.Error(t, err)
+				wantSub := map[string]string{
+					"malformed":         "malformed body check",
+					"create":            "EOF",
+					"evaluate":          "EOF",
+					"ready":             "EOF",
+					"events":            "events:",
+					"eval-after":        "evaluate after change:",
+					"longpoll":          "long poll:",
+					"track":             "EOF",
+					"context-change":    "context change:",
+					"typed-ctx":         "EOF",
+					"huge-ctx":          "EOF",
+					"refused":           "EOF",
+					"delete":            "delete:",
+					"after-delete":      "after delete:",
+					"refused-500":       "refused key: status=500",
+					"refused-eval-drop": "refused key eval:",
+					"track-wrong-kind":  "tracking kind:",
+					"ctx-bad-json":      "typed context never reached relay",
+					"ctx-marshal-fail":  "context field \"num\" changed",
+				}[stage]
+				if stage == "malformed" {
+					assert.Contains(t, err.Error(), wantSub)
+				} else {
+					assert.Contains(t, stdout.String(), wantSub)
+				}
 			})
 		}
 	})
+
+	t.Run(
+		"review regressions: strict JSON, post-change eval, huge-int drop, cleanup, docker stderr and inspect timeout",
+		func(t *testing.T) {
+			t.Parallel()
+			t.Run("malformed 2xx json and empty 2xx body fail", func(t *testing.T) {
+				t.Parallel()
+				for _, body := range []string{`{"value":true,"errorCode":23}`, ``} {
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						switch {
+						case r.URL.Path == "/v1/health":
+							_, _ = w.Write(
+								[]byte(
+									`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+								),
+							)
+						case r.URL.Path == "/v1/clients/bad":
+							w.WriteHeader(http.StatusBadRequest)
+							_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
+						case r.Method == http.MethodPut:
+							_, _ = w.Write([]byte(`{"ready":true}`))
+						case strings.HasSuffix(r.URL.Path, "/evaluate"):
+							_, _ = w.Write([]byte(body))
+						case r.Method == http.MethodDelete:
+							w.WriteHeader(http.StatusNoContent)
+						default:
+							w.WriteHeader(http.StatusNotFound)
+						}
+					}))
+					defer srv.Close()
+					var stdout bytes.Buffer
+					rt := &runtime.Runtime{Ctx: context.Background(), Stdout: &stdout, Stderr: io.Discard}
+					err := (&drivercheck.Cmd{BaseURL: srv.URL, SkipVersions: true, LongPollMs: 10, EventTimeout: 50 * time.Millisecond}).Run(
+						rt,
+					)
+					require.Error(t, err)
+					if body == "" {
+						assert.Contains(t, stdout.String(), "empty JSON response")
+					} else {
+						assert.Contains(t, stdout.String(), "decode JSON")
+					}
+				}
+			})
+
+			t.Run("post-change eval rejects errorCode and empty object", func(t *testing.T) {
+				t.Parallel()
+				for _, second := range []string{`{"value":false,"errorCode":"GENERAL"}`, `{}`} {
+					var mu sync.Mutex
+					evals := 0
+					var deleted bool
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						switch {
+						case r.URL.Path == "/v1/health":
+							_, _ = w.Write(
+								[]byte(
+									`{"driver":"go","providers":[{"kind":"goff-inprocess","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+								),
+							)
+						case r.URL.Path == "/v1/clients/bad":
+							w.WriteHeader(http.StatusBadRequest)
+							_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
+						case r.Method == http.MethodPut:
+							_, _ = w.Write([]byte(`{"ready":true}`))
+						case strings.HasSuffix(r.URL.Path, "/evaluate"):
+							mu.Lock()
+							evals++
+							n := evals
+							mu.Unlock()
+							if n == 1 {
+								_, _ = w.Write([]byte(`{"value":true}`))
+							} else {
+								_, _ = w.Write([]byte(second))
+							}
+						case strings.HasSuffix(r.URL.Path, "/events"):
+							if r.URL.Query().Get("after") == "0" {
+								_, _ = w.Write([]byte(`{"events":[{"type":"ready"}],"last":1}`))
+							} else {
+								_, _ = w.Write([]byte(`{"events":[{"type":"configurationChanged"}],"last":2}`))
+							}
+						case r.Method == http.MethodDelete:
+							mu.Lock()
+							deleted = true
+							mu.Unlock()
+							w.WriteHeader(http.StatusNoContent)
+						default:
+							w.WriteHeader(http.StatusNotFound)
+						}
+					}))
+					defer srv.Close()
+					var stdout bytes.Buffer
+					rt := &runtime.Runtime{Ctx: context.Background(), Stdout: &stdout, Stderr: io.Discard}
+					err := (&drivercheck.Cmd{BaseURL: srv.URL, SkipVersions: true, LongPollMs: 10, EventTimeout: 50 * time.Millisecond, FlipDelay: 5 * time.Millisecond}).Run(
+						rt,
+					)
+					require.Error(t, err)
+					assert.Contains(t, stdout.String(), "evaluate after change:")
+					mu.Lock()
+					wasDeleted := deleted
+					mu.Unlock()
+					assert.True(t, wasDeleted, "expected best-effort DELETE cleanup on failure")
+				}
+			})
+
+			t.Run("huge int silent drop fails when relay receives nothing", func(t *testing.T) {
+				t.Parallel()
+				var mu sync.Mutex
+				var saved drivercheck.CreateRequest
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/v1/health" {
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
+						return
+					}
+					if r.URL.Path == "/v1/clients/bad" {
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
+						return
+					}
+					if r.Method == http.MethodPut && r.URL.Path == "/v1/clients/ofrep" {
+						raw, _ := io.ReadAll(r.Body)
+						var req drivercheck.CreateRequest
+						_ = json.Unmarshal(raw, &req)
+						mu.Lock()
+						saved = req
+						mu.Unlock()
+						_, _ = w.Write([]byte(`{"ready":true}`))
+						return
+					}
+					if r.URL.Path == "/v1/clients/ofrep-refused" {
+						w.WriteHeader(http.StatusUnprocessableEntity)
+						_, _ = w.Write([]byte(`{"error":{"class":"auth","code":"UNAUTHORIZED","message":"no"}}`))
+						return
+					}
+					mu.Lock()
+					cfg := saved
+					mu.Unlock()
+					switch {
+					case strings.HasSuffix(r.URL.Path, "/evaluate"):
+						raw, _ := io.ReadAll(r.Body)
+						if strings.Contains(string(raw), `"num"`) {
+							req, _ := http.NewRequest(
+								http.MethodPost,
+								cfg.RelayURL+"/ofrep/v1/evaluate/flags/selfcheck-flag",
+								bytes.NewReader(raw),
+							)
+							req.Header.Set("Content-Type", "application/json")
+							req.Header.Set("X-API-Key", cfg.APIKey)
+							if resp, err := (&http.Client{Timeout: 2 * time.Second}).Do(req); err == nil {
+								_ = resp.Body.Close()
+							}
+						}
+						_, _ = w.Write([]byte(`{"value":true}`))
+					case strings.HasSuffix(r.URL.Path, "/events"):
+						if r.URL.Query().Get("after") == "0" {
+							_, _ = w.Write([]byte(`{"events":[{"type":"ready"}],"last":1}`))
+							return
+						}
+						timer := time.NewTimer(25 * time.Millisecond)
+						<-timer.C
+						_, _ = w.Write([]byte(`{"events":[],"last":1}`))
+					case strings.HasSuffix(r.URL.Path, "/track"):
+						w.WriteHeader(http.StatusNotImplemented)
+						_, _ = w.Write([]byte(`{"error":{"code":"NOT_SUPPORTED","message":"no"}}`))
+					case r.Method == http.MethodDelete:
+						w.WriteHeader(http.StatusNoContent)
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				}))
+				defer srv.Close()
+				var stdout bytes.Buffer
+				rt := &runtime.Runtime{Ctx: context.Background(), Stdout: &stdout, Stderr: io.Discard}
+				err := (&drivercheck.Cmd{BaseURL: srv.URL, SkipVersions: true, LongPollMs: 20, EventTimeout: 50 * time.Millisecond}).Run(
+					rt,
+				)
+				require.Error(t, err)
+				assert.Contains(t, stdout.String(), "huge number context never reached relay")
+			})
+
+			t.Run("docker stderr warning does not corrupt cid and slow inspect times out", func(t *testing.T) {
+				t.Parallel()
+				dir := t.TempDir()
+				logFile := filepath.Join(dir, "docker.log")
+				fakeDocker := filepath.Join(dir, "docker-stderr")
+				testhelpers.WriteExec(t, fakeDocker, fmt.Sprintf(`#!/bin/sh
+echo "$*" >> %q
+case "$1" in
+  run)
+    echo "Unable to find image locally" >&2
+    echo "cid-clean"
+    ;;
+  inspect)
+    echo "healthy 10001:10001"
+    ;;
+  rm) exit 0 ;;
+esac
+`, logFile))
+				rt := &runtime.Runtime{Ctx: context.Background(), Stdout: io.Discard, Stderr: io.Discard}
+				err := (&drivercheck.Cmd{
+					Image: "img:test", Docker: fakeDocker, SkipVersions: true, HealthTimeout: 2 * time.Second,
+				}).Run(rt)
+				require.ErrorContains(t, err, "GET /v1/health")
+				logBytes, lErr := os.ReadFile(logFile)
+				require.NoError(t, lErr)
+				assert.Contains(t, string(logBytes), "inspect -f {{.State.Health.Status}} {{.Config.User}} cid-clean")
+				assert.Contains(t, string(logBytes), "rm -f cid-clean")
+				assert.NotContains(t, string(logBytes), "Unable to find image locally")
+
+				slowDocker := filepath.Join(dir, "docker-slow-inspect")
+				testhelpers.WriteExec(t, slowDocker, `#!/bin/sh
+case "$1" in
+  run) echo "cid-slow" ;;
+  inspect) sleep 5 ;;
+  logs) echo "timeout-log" ;;
+  rm) exit 0 ;;
+esac
+`)
+				var stderr bytes.Buffer
+				rtSlow := &runtime.Runtime{Ctx: context.Background(), Stdout: io.Discard, Stderr: &stderr}
+				started := time.Now()
+				err = (&drivercheck.Cmd{
+					Image: "img:slow", Docker: slowDocker, SkipVersions: true, HealthTimeout: 100 * time.Millisecond, PollInterval: 20 * time.Millisecond,
+				}).Run(rtSlow)
+				require.ErrorContains(t, err, "did not become healthy")
+				assert.Less(t, time.Since(started), 3*time.Second)
+				assert.Contains(t, stderr.String(), "timeout-log")
+			})
+
+			t.Run("duplicate health kinds and missing events/value rejected", func(t *testing.T) {
+				t.Parallel()
+				dupSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/v1/health" {
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}},{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
+						return
+					}
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
+				}))
+				defer dupSrv.Close()
+				var stdout bytes.Buffer
+				err := (&drivercheck.Cmd{BaseURL: dupSrv.URL, SkipVersions: true, LongPollMs: 10}).Run(
+					&runtime.Runtime{Ctx: context.Background(), Stdout: &stdout, Stderr: io.Discard},
+				)
+				require.Error(t, err)
+				assert.Contains(t, stdout.String(), "FAIL duplicate-kinds")
+
+				// Long poll returning 200 {} (nil Events) fails.
+				lpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.URL.Path == "/v1/health":
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
+					case r.URL.Path == "/v1/clients/bad":
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
+					case r.Method == http.MethodPut:
+						_, _ = w.Write([]byte(`{"ready":true}`))
+					case strings.HasSuffix(r.URL.Path, "/evaluate"):
+						_, _ = w.Write([]byte(`{"value":true}`))
+					case strings.HasSuffix(r.URL.Path, "/events"):
+						if r.URL.Query().Get("after") == "0" {
+							_, _ = w.Write([]byte(`{"events":[{"type":"ready"}],"last":1}`))
+							return
+						}
+						timer := time.NewTimer(25 * time.Millisecond)
+						defer timer.Stop()
+						<-timer.C
+						_, _ = w.Write([]byte(`{}`))
+					case r.Method == http.MethodDelete:
+						w.WriteHeader(http.StatusNoContent)
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				}))
+				defer lpSrv.Close()
+				stdout.Reset()
+				err = (&drivercheck.Cmd{BaseURL: lpSrv.URL, SkipVersions: true, LongPollMs: 20, EventTimeout: 50 * time.Millisecond}).Run(
+					&runtime.Runtime{Ctx: context.Background(), Stdout: &stdout, Stderr: io.Discard},
+				)
+				require.Error(t, err)
+				assert.Contains(t, stdout.String(), "long poll:")
+
+				// Refused key eval returning {"errorCode":"X"} without value fails.
+				refSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch {
+					case r.URL.Path == "/v1/health":
+						_, _ = w.Write(
+							[]byte(
+								`{"driver":"go","providers":[{"kind":"ofrep","sdk":"s","version":"1.0.0","openFeature":{"sdk":"o","version":"1.0.0"}}]}`,
+							),
+						)
+					case r.URL.Path == "/v1/clients/bad":
+						w.WriteHeader(http.StatusBadRequest)
+						_, _ = w.Write([]byte(`{"error":{"message":"bad"}}`))
+					case r.URL.Path == "/v1/clients/ofrep-refused/evaluate":
+						_, _ = w.Write([]byte(`{"errorCode":"X"}`))
+					case r.Method == http.MethodPut:
+						_, _ = w.Write([]byte(`{"ready":true}`))
+					case strings.HasSuffix(r.URL.Path, "/evaluate"):
+						_, _ = w.Write([]byte(`{"value":true}`))
+					case strings.HasSuffix(r.URL.Path, "/events"):
+						if r.URL.Query().Get("after") == "0" {
+							_, _ = w.Write([]byte(`{"events":[{"type":"ready"}],"last":1}`))
+							return
+						}
+						timer := time.NewTimer(25 * time.Millisecond)
+						defer timer.Stop()
+						<-timer.C
+						_, _ = w.Write([]byte(`{"events":[],"last":1}`))
+					case strings.HasSuffix(r.URL.Path, "/track"):
+						w.WriteHeader(http.StatusNotImplemented)
+						_, _ = w.Write([]byte(`{"error":{"code":"NOT_SUPPORTED","message":"no"}}`))
+					case r.Method == http.MethodDelete:
+						w.WriteHeader(http.StatusNoContent)
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				}))
+				defer refSrv.Close()
+				stdout.Reset()
+				err = (&drivercheck.Cmd{BaseURL: refSrv.URL, SkipVersions: true, LongPollMs: 20, EventTimeout: 50 * time.Millisecond}).Run(
+					&runtime.Runtime{Ctx: context.Background(), Stdout: &stdout, Stderr: io.Discard},
+				)
+				require.Error(t, err)
+				assert.Contains(t, stdout.String(), "refused key eval:")
+			})
+		},
+	)
 }

@@ -2,6 +2,7 @@
 package drivercheck
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ type Cmd struct {
 	Kinds         []string      `help:"Expected provider kinds to verify (comma-separated or repeated)." name:"kinds"`
 	Lock          string        `help:"Explicit lockfile path to verify reported SDK versions against." name:"lock"`
 	Root          string        `help:"Repository root containing <driver>/ lockfiles when --lock is empty." name:"root"`
+	SkipVersions  bool          `help:"Explicitly skip lockfile SDK version verification." name:"skip-versions"`
 	ProvidersOut  string        `help:"Write the compact providers JSON array to this file on success." name:"providers-out"`
 	Docker        string        `default:"docker" env:"TOOLKIT_DOCKER" help:"Docker executable." name:"docker"`
 	JSON          bool          `help:"Write the check report as JSON on stdout." name:"json"`
@@ -41,6 +43,12 @@ func (c *Cmd) Run(rt *runtime.Runtime) error {
 			Err:  errors.New("either --image or --base-url is required"),
 		}
 	}
+	if c.Lock == "" && c.Root == "" && !c.SkipVersions {
+		return &runtime.ExitError{
+			Code: runtime.ExitUsage,
+			Err:  errors.New("one of --lock, --root, or --skip-versions is required"),
+		}
+	}
 	relay, err := newFakeRelay()
 	if err != nil {
 		return fmt.Errorf("start fake relay: %w", err)
@@ -48,8 +56,9 @@ func (c *Cmd) Run(rt *runtime.Runtime) error {
 	defer relay.close()
 
 	base := c.BaseURL
+	var dockerBin, containerRef string
 	if base == "" {
-		dockerBin := c.Docker
+		dockerBin = c.Docker
 		if dockerBin == "" {
 			dockerBin = "docker"
 		}
@@ -57,11 +66,17 @@ func (c *Cmd) Run(rt *runtime.Runtime) error {
 		if pErr != nil {
 			return fmt.Errorf("allocate port: %w", pErr)
 		}
-		cid, sErr := startContainer(rt.Ctx, dockerBin, c.Image, port)
+		containerName := fmt.Sprintf("driver-check-%d-%d", os.Getpid(), port)
+		containerRef = containerName
+		defer func() {
+			removeContainer(rt.Ctx, dockerBin, containerRef)
+		}()
+
+		cid, sErr := startContainer(rt.Ctx, dockerBin, containerName, c.Image, port)
 		if sErr != nil {
 			return sErr
 		}
-		defer removeContainer(rt.Ctx, dockerBin, cid)
+		containerRef = cid
 
 		if hErr := c.waitHealthy(rt.Ctx, dockerBin, cid); hErr != nil {
 			dumpLogs(rt, dockerBin, cid)
@@ -72,7 +87,13 @@ func (c *Cmd) Run(rt *runtime.Runtime) error {
 
 	rep, health, err := c.runContract(rt.Ctx, base, relay)
 	if err != nil {
+		if containerRef != "" {
+			dumpLogs(rt, dockerBin, containerRef)
+		}
 		return err
+	}
+	if rep.Failed > 0 && containerRef != "" {
+		dumpLogs(rt, dockerBin, containerRef)
 	}
 	if rep.Failed == 0 && c.ProvidersOut != "" {
 		data, mErr := json.Marshal(health.Providers)
@@ -116,13 +137,20 @@ func (c *Cmd) writeReport(rt *runtime.Runtime, rep Report) error {
 	return nil
 }
 
-func startContainer(ctx context.Context, dockerBin, image string, port int) (string, error) {
-	out, err := proc.Command(ctx, dockerBin, "run", "-d", "--network", "host",
-		"-e", fmt.Sprintf("PORT=%d", port), image).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("start container %s: %w: %s", image, err, strings.TrimSpace(string(out)))
+func startContainer(ctx context.Context, dockerBin, name, image string, port int) (string, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := proc.Command(ctx, dockerBin, "run", "-d", "--name", name, "--network", "host",
+		"-e", fmt.Sprintf("PORT=%d", port), image)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		return "", fmt.Errorf("start container %s: %w: %s", image, err, msg)
 	}
-	cid := strings.TrimSpace(string(out))
+	cid := strings.TrimSpace(stdout.String())
 	if cid == "" {
 		return "", fmt.Errorf("docker run %s returned empty container id", image)
 	}
@@ -147,30 +175,39 @@ func dumpLogs(rt *runtime.Runtime, dockerBin, cid string) {
 }
 
 func (c *Cmd) waitHealthy(ctx context.Context, dockerBin, cid string) error {
-	deadline := time.Now().Add(c.HealthTimeout)
+	hCtx, cancel := context.WithTimeout(ctx, c.HealthTimeout)
+	defer cancel()
+	var lastFields []string
 	for {
-		out, err := proc.Command(ctx, dockerBin, "inspect", "-f",
+		out, err := proc.Command(hCtx, dockerBin, "inspect", "-f",
 			"{{.State.Health.Status}} {{.Config.User}}", cid).Output()
 		if err != nil {
+			if hCtx.Err() == context.DeadlineExceeded {
+				return fmt.Errorf("container %s did not become healthy: %v", cid, lastFields)
+			}
 			return fmt.Errorf("inspect container %s: %w", cid, err)
 		}
 		fields := strings.Fields(string(out))
+		lastFields = fields
 		if len(fields) >= 1 && fields[0] == "healthy" {
 			if len(fields) < 2 || !strings.HasPrefix(fields[1], "10001") {
 				return fmt.Errorf("container user must start with 10001, got %v", fields)
 			}
 			return nil
 		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("container %s did not become healthy: %v", cid, fields)
+		if hCtx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("container %s did not become healthy: %v", cid, lastFields)
 		}
 		if c.PollInterval > 0 {
 			timer := time.NewTimer(c.PollInterval)
 			select {
 			case <-timer.C:
-			case <-ctx.Done():
+			case <-hCtx.Done():
 				timer.Stop()
-				return ctx.Err()
+				if hCtx.Err() == context.DeadlineExceeded {
+					return fmt.Errorf("container %s did not become healthy: %v", cid, lastFields)
+				}
+				return hCtx.Err()
 			}
 		}
 	}

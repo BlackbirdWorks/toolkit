@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/blackbirdworks/toolkit/internal/proc"
 )
 
 // LibraryInfo describes an SDK or OpenFeature dependency reported by /v1/health.
@@ -207,6 +209,11 @@ func (dc *driverClient) doRaw(ctx context.Context, method, path string, raw []by
 	return resp.StatusCode, data, nil
 }
 
+type evalWire struct {
+	Value     *bool  `json:"value"`
+	ErrorCode string `json:"errorCode"`
+}
+
 func (dc *driverClient) doJSON(ctx context.Context, method, path string, reqBody, out any) (int, []byte, error) {
 	var raw []byte
 	if reqBody != nil {
@@ -220,8 +227,18 @@ func (dc *driverClient) doJSON(ctx context.Context, method, path string, reqBody
 	if err != nil {
 		return status, nil, err
 	}
-	if out != nil && len(bytes.TrimSpace(data)) > 0 {
-		_ = json.Unmarshal(data, out)
+	if out != nil {
+		trimmed := bytes.TrimSpace(data)
+		if status >= 200 && status < 300 {
+			if len(trimmed) == 0 {
+				return status, data, fmt.Errorf("empty JSON response (status=%d)", status)
+			}
+			if uErr := json.Unmarshal(trimmed, out); uErr != nil {
+				return status, data, fmt.Errorf("decode JSON (status=%d body=%s): %w", status, string(data), uErr)
+			}
+		} else if len(trimmed) > 0 {
+			_ = json.Unmarshal(trimmed, out)
+		}
 	}
 	return status, data, nil
 }
@@ -263,13 +280,18 @@ func (c *Cmd) runContract(ctx context.Context, base string, relay *fakeRelay) (R
 		rep.add("malformed-body", false, fmt.Sprintf("status=%d body=%s", status, string(raw)))
 	}
 
-	kindResults := make([]CheckResult, len(health.Providers))
-	runOne := func(idx int, prov ProviderInfo) {
-		if err := c.checkKind(ctx, dc, relay, health.Driver, prov.Kind); err != nil {
-			kindResults[idx] = CheckResult{Check: "kind:" + prov.Kind, OK: false, Detail: err.Error()}
-			return
+	seenKinds := make(map[string]struct{}, len(health.Providers))
+	for _, p := range health.Providers {
+		if _, dup := seenKinds[p.Kind]; dup {
+			rep.add("duplicate-kinds", false, fmt.Sprintf("duplicate provider kind %q", p.Kind))
+			return rep, health, nil
 		}
-		kindResults[idx] = CheckResult{Check: "kind:" + prov.Kind, OK: true, Detail: "passed"}
+		seenKinds[p.Kind] = struct{}{}
+	}
+
+	kindResults := make([][]CheckResult, len(health.Providers))
+	runOne := func(idx int, prov ProviderInfo) {
+		kindResults[idx] = c.checkKind(ctx, dc, relay, health.Driver, prov.Kind)
 	}
 
 	if c.Sequential || len(health.Providers) <= 1 {
@@ -288,8 +310,10 @@ func (c *Cmd) runContract(ctx context.Context, base string, relay *fakeRelay) (R
 		wg.Wait()
 	}
 
-	for _, kr := range kindResults {
-		rep.add(kr.Check, kr.OK, kr.Detail)
+	for _, list := range kindResults {
+		for _, kr := range list {
+			rep.add(kr.Check, kr.OK, kr.Detail)
+		}
 	}
 	return rep, health, nil
 }
@@ -312,6 +336,7 @@ func (c *Cmd) checkVersions(rep *Report, health HealthResponse) error {
 	lockPath := c.Lock
 	if lockPath == "" {
 		if c.Root == "" {
+			rep.add("versions", true, "skipped (--skip-versions)")
 			return nil
 		}
 		var err error
@@ -350,7 +375,18 @@ func (c *Cmd) checkKind(
 	dc *driverClient,
 	relay *fakeRelay,
 	driver, kind string,
-) error {
+) []CheckResult {
+	var results []CheckResult
+	record := func(step string, err error) bool {
+		name := "kind:" + kind + ":" + step
+		if err != nil {
+			results = append(results, CheckResult{Check: name, OK: false, Detail: err.Error()})
+			return false
+		}
+		results = append(results, CheckResult{Check: name, OK: true, Detail: "passed"})
+		return true
+	}
+
 	web := isWebKind(kind)
 	clientPath := "/v1/clients/" + kind
 	key := sampleKey(kind)
@@ -386,70 +422,115 @@ func (c *Cmd) checkKind(
 	var createResp CreateResponse
 	status, raw, err := dc.doJSON(ctx, http.MethodPut, clientPath, cfg, &createResp)
 	if err != nil {
-		return err
+		record("create", err)
+		return results
 	}
 	if status != http.StatusOK || !createResp.Ready {
-		return fmt.Errorf("create: status=%d body=%s", status, string(raw))
+		record("create", fmt.Errorf("create: status=%d body=%s", status, string(raw)))
+		return results
 	}
+	record("create", nil)
 
-	var evalResp EvalResponse
+	deleted := false
+	defer func() {
+		if !deleted {
+			dCtx, cancel := proc.CleanupContext(ctx, 5*time.Second)
+			defer cancel()
+			_, _, _ = dc.doRaw(dCtx, http.MethodDelete, clientPath, nil)
+		}
+	}()
+
+	var evalResp evalWire
 	status, raw, err = dc.doJSON(ctx, http.MethodPost, clientPath+"/evaluate", evalReq, &evalResp)
 	if err != nil {
-		return err
+		record("evaluate", err)
+		return results
 	}
-	if status != http.StatusOK || !evalResp.Value || evalResp.ErrorCode != "" {
-		return fmt.Errorf("evaluate: status=%d body=%s", status, string(raw))
+	if status != http.StatusOK || evalResp.Value == nil || !*evalResp.Value || evalResp.ErrorCode != "" {
+		record("evaluate", fmt.Errorf("evaluate: status=%d body=%s", status, string(raw)))
+		return results
 	}
+	record("evaluate", nil)
 
 	var evResp EventsResponse
 	status, raw, err = dc.doJSON(ctx, http.MethodGet, clientPath+"/events?after=0&waitMs=10000", nil, &evResp)
 	if err != nil {
-		return err
+		record("ready", err)
+		return results
 	}
 	if status != http.StatusOK || !containsEventType(evResp.Events, "ready") {
-		return fmt.Errorf("ready event: status=%d body=%s", status, string(raw))
+		record("ready", fmt.Errorf("ready event: status=%d body=%s", status, string(raw)))
+		return results
 	}
+	record("ready", nil)
 	last := evResp.Last
 
-	if evErr := c.checkEvents(ctx, dc, ks, driver, kind, clientPath, evalReq, &last); evErr != nil {
-		return evErr
+	if !record("events", c.checkEvents(ctx, dc, ks, driver, kind, clientPath, evalReq, &last)) {
+		return results
 	}
-	if trErr := c.checkTracking(ctx, dc, ks, driver, kind, clientPath); trErr != nil {
-		return trErr
+	if !record("tracking", c.checkTracking(ctx, dc, ks, driver, kind, clientPath)) {
+		return results
 	}
 	if web {
 		status, raw, err = dc.doJSON(ctx, http.MethodPut, clientPath+"/context",
 			map[string]any{"context": map[string]any{"targetingKey": "bob"}}, nil)
 		if err != nil {
-			return fmt.Errorf("context change: %w", err)
+			record("context-change", fmt.Errorf("context change: %w", err))
+			return results
 		}
 		if status != http.StatusOK {
-			return fmt.Errorf("context change: status=%d body=%s", status, string(raw))
+			record("context-change", fmt.Errorf("context change: status=%d body=%s", status, string(raw)))
+			return results
 		}
+		record("context-change", nil)
 	}
-	if ctxErr := checkContext(ctx, dc, ks, kind, clientPath, evalReq); ctxErr != nil {
-		return ctxErr
+	var ctxErr, refErr error
+	if c.Sequential {
+		ctxErr = checkContext(ctx, dc, ks, kind, clientPath, evalReq)
+		refErr = checkRefusedKey(ctx, dc, kind, cfg, wrongKey, evalReq)
+	} else {
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			ctxErr = checkContext(ctx, dc, ks, kind, clientPath, evalReq)
+		}()
+		go func() {
+			defer wg.Done()
+			refErr = checkRefusedKey(ctx, dc, kind, cfg, wrongKey, evalReq)
+		}()
+		wg.Wait()
 	}
-	if refErr := checkRefusedKey(ctx, dc, kind, cfg, wrongKey, evalReq); refErr != nil {
-		return refErr
+	okCtx := record("context", ctxErr)
+	okRef := record("refused-key", refErr)
+	if !okCtx || !okRef {
+		return results
 	}
 
 	status, raw, err = dc.doJSON(ctx, http.MethodDelete, clientPath, nil, nil)
 	if err != nil {
-		return fmt.Errorf("delete: %w", err)
+		record("delete", fmt.Errorf("delete: %w", err))
+		return results
 	}
 	if status != http.StatusNoContent {
-		return fmt.Errorf("delete: status=%d body=%s", status, string(raw))
+		record("delete", fmt.Errorf("delete: status=%d body=%s", status, string(raw)))
+		return results
 	}
+	deleted = true
+	record("delete", nil)
+
 	var afterDel ErrorEnvelope
 	status, raw, err = dc.doJSON(ctx, http.MethodPost, clientPath+"/evaluate", evalReq, &afterDel)
 	if err != nil {
-		return fmt.Errorf("after delete: %w", err)
+		record("after-delete", fmt.Errorf("after delete: %w", err))
+		return results
 	}
 	if status != http.StatusNotFound || afterDel.Error == nil || afterDel.Error.Code != "NOT_FOUND" {
-		return fmt.Errorf("after delete: status=%d body=%s", status, string(raw))
+		record("after-delete", fmt.Errorf("after delete: status=%d body=%s", status, string(raw)))
+		return results
 	}
-	return nil
+	record("after-delete", nil)
+	return results
 }
 
 func (c *Cmd) checkEvents(
@@ -464,12 +545,24 @@ func (c *Cmd) checkEvents(
 		timer := time.AfterFunc(c.FlipDelay, ks.flip)
 		defer timer.Stop()
 		deadline := time.Now().Add(c.EventTimeout)
+		evCtx, cancel := context.WithDeadline(ctx, deadline)
+		defer cancel()
 		changed := false
 		for !changed && time.Now().Before(deadline) {
+			remMs := int(time.Until(deadline).Milliseconds())
+			if remMs < 1 {
+				remMs = 1
+			}
+			if remMs > 10000 {
+				remMs = 10000
+			}
 			var evResp EventsResponse
-			path := fmt.Sprintf("%s/events?after=%d&waitMs=10000", clientPath, *last)
-			status, raw, err := dc.doJSON(ctx, http.MethodGet, path, nil, &evResp)
+			path := fmt.Sprintf("%s/events?after=%d&waitMs=%d", clientPath, *last, remMs)
+			status, raw, err := dc.doJSON(evCtx, http.MethodGet, path, nil, &evResp)
 			if err != nil {
+				if evCtx.Err() == context.DeadlineExceeded {
+					break
+				}
 				return fmt.Errorf("events: %w", err)
 			}
 			if status != http.StatusOK {
@@ -481,12 +574,12 @@ func (c *Cmd) checkEvents(
 		if !changed {
 			return fmt.Errorf("no configurationChanged event after a flag change")
 		}
-		var evalResp EvalResponse
+		var evalResp evalWire
 		status, raw, err := dc.doJSON(ctx, http.MethodPost, clientPath+"/evaluate", evalReq, &evalResp)
 		if err != nil {
 			return fmt.Errorf("evaluate after change: %w", err)
 		}
-		if status != http.StatusOK || evalResp.Value {
+		if status != http.StatusOK || evalResp.Value == nil || *evalResp.Value || evalResp.ErrorCode != "" {
 			return fmt.Errorf("evaluate after change: status=%d body=%s", status, string(raw))
 		}
 		return nil
@@ -501,7 +594,7 @@ func (c *Cmd) checkEvents(
 	if err != nil {
 		return fmt.Errorf("long poll: %w", err)
 	}
-	if status != http.StatusOK || len(evResp.Events) != 0 || elapsed < minWait {
+	if status != http.StatusOK || evResp.Events == nil || len(evResp.Events) != 0 || elapsed < minWait {
 		return fmt.Errorf("long poll: status=%d elapsed=%v body=%s", status, elapsed, string(raw))
 	}
 	return nil
@@ -538,7 +631,7 @@ func (c *Cmd) checkTracking(
 	if status != http.StatusOK {
 		return fmt.Errorf("track: status=%d body=%s", status, string(raw))
 	}
-	got, ok := ks.waitEvent(name, c.EventTimeout)
+	got, ok := ks.waitEvent(ctx, name, c.EventTimeout)
 	if !ok {
 		return fmt.Errorf("no tracking event %s at collector", name)
 	}
@@ -615,6 +708,13 @@ func checkContext(
 	}
 	if status != http.StatusOK {
 		return fmt.Errorf("huge number: status=%d body=%s", status, string(raw))
+	}
+	if len(received) == 0 && kind != "goff-inprocess" {
+		var env ErrorEnvelope
+		_ = json.Unmarshal(raw, &env)
+		if env.Error == nil && env.ErrorCode == "" {
+			return fmt.Errorf("huge number context never reached relay: status=%d body=%s", status, string(raw))
+		}
 	}
 	for _, got := range received {
 		var obj map[string]json.RawMessage
@@ -721,15 +821,19 @@ func checkRefusedKey(
 	if status != http.StatusOK {
 		return fmt.Errorf("refused key: status=%d body=%s", status, string(raw))
 	}
-	var evalResp EvalResponse
+	defer func() {
+		dCtx, cancel := proc.CleanupContext(ctx, 5*time.Second)
+		defer cancel()
+		_, _, _ = dc.doRaw(dCtx, http.MethodDelete, refusedPath, nil)
+	}()
+	var evalResp evalWire
 	status, raw, err = dc.doJSON(ctx, http.MethodPost, refusedPath+"/evaluate", evalReq, &evalResp)
 	if err != nil {
 		return fmt.Errorf("refused key eval: %w", err)
 	}
-	if status != http.StatusOK || evalResp.ErrorCode == "" || evalResp.Value {
+	if status != http.StatusOK || evalResp.Value == nil || *evalResp.Value || evalResp.ErrorCode == "" {
 		return fmt.Errorf("refused key eval: status=%d body=%s", status, string(raw))
 	}
-	_, _, _ = dc.doJSON(ctx, http.MethodDelete, refusedPath, nil, nil)
 	return nil
 }
 

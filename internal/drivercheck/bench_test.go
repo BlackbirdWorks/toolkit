@@ -44,6 +44,7 @@ func benchDriverCheck(b *testing.B, sequential bool) {
 	rt := &runtime.Runtime{Ctx: context.Background(), Stdout: io.Discard, Stderr: io.Discard}
 	cmd := &drivercheck.Cmd{
 		BaseURL:      srv.URL,
+		SkipVersions: true,
 		Sequential:   sequential,
 		LongPollMs:   50,
 		EventTimeout: 5 * time.Second,

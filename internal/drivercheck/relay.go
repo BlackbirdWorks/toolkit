@@ -28,17 +28,18 @@ const (
 )
 
 type relayFixtures struct {
-	health       []byte
-	unauthorized []byte
-	notFound     []byte
-	collector    []byte
-	ofrepFlag    string
-	ofrepBulk    string
-	goffAllFlags string
-	goffEval     string
-	goffConfig   string
-	goffChange   string
-	wsUpdate     string
+	health            []byte
+	unauthorized      []byte
+	notFound          []byte
+	collector         []byte
+	ofrepFlag         string
+	ofrepFlagNotFound string
+	ofrepBulk         string
+	goffAllFlags      string
+	goffEval          string
+	goffConfig        string
+	goffChange        string
+	wsUpdate          string
 }
 
 func loadFixtures() (relayFixtures, error) {
@@ -57,6 +58,7 @@ func loadFixtures() (relayFixtures, error) {
 		dst  *string
 	}{
 		{"ofrep_flag.json", &fx.ofrepFlag},
+		{"ofrep_flag_not_found.json", &fx.ofrepFlagNotFound},
 		{"ofrep_bulk.json", &fx.ofrepBulk},
 		{"goff_allflags.json", &fx.goffAllFlags},
 		{"goff_eval.json", &fx.goffEval},
@@ -88,11 +90,13 @@ func renderFixture(tmpl string, value bool, rev int64) []byte {
 		variant = "on"
 		valStr = "true"
 	}
-	out := strings.ReplaceAll(tmpl, "{{FLAG}}", flagKey)
-	out = strings.ReplaceAll(out, "{{VALUE}}", valStr)
-	out = strings.ReplaceAll(out, "{{VARIANT}}", variant)
-	out = strings.ReplaceAll(out, "{{REV}}", strconv.FormatInt(rev, 10))
-	return []byte(out)
+	r := strings.NewReplacer(
+		"{{FLAG}}", flagKey,
+		"{{VALUE}}", valStr,
+		"{{VARIANT}}", variant,
+		"{{REV}}", strconv.FormatInt(rev, 10),
+	)
+	return []byte(r.Replace(tmpl))
 }
 
 type kindState struct {
@@ -173,7 +177,7 @@ func (s *kindState) recordEvents(raw []byte) {
 	s.mu.Unlock()
 }
 
-func (s *kindState) waitEvent(key string, timeout time.Duration) (map[string]any, bool) {
+func (s *kindState) waitEvent(ctx context.Context, key string, timeout time.Duration) (map[string]any, bool) {
 	deadline := time.Now().Add(timeout)
 	done := make(chan struct{})
 	timer := time.AfterFunc(timeout, func() {
@@ -184,6 +188,13 @@ func (s *kindState) waitEvent(key string, timeout time.Duration) (map[string]any
 	})
 	defer timer.Stop()
 
+	stopCtx := context.AfterFunc(ctx, func() {
+		s.mu.Lock()
+		s.cond.Broadcast()
+		s.mu.Unlock()
+	})
+	defer stopCtx()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for {
@@ -191,6 +202,9 @@ func (s *kindState) waitEvent(key string, timeout time.Duration) (map[string]any
 			if name, ok := e["key"].(string); ok && name == key {
 				return e, true
 			}
+		}
+		if ctx.Err() != nil {
+			return nil, false
 		}
 		select {
 		case <-done:
@@ -246,10 +260,12 @@ func extractContextJSON(raw []byte) []byte {
 }
 
 type fakeRelay struct {
-	fx     relayFixtures
-	server *httptest.Server
-	mu     sync.Mutex
-	states map[string]*kindState
+	fx      relayFixtures
+	server  *httptest.Server
+	mu      sync.Mutex
+	states  map[string]*kindState
+	wsMu    sync.Mutex
+	wsConns map[net.Conn]struct{}
 }
 
 func newFakeRelay() (*fakeRelay, error) {
@@ -258,14 +274,21 @@ func newFakeRelay() (*fakeRelay, error) {
 		return nil, err
 	}
 	fr := &fakeRelay{
-		fx:     fx,
-		states: make(map[string]*kindState),
+		fx:      fx,
+		states:  make(map[string]*kindState),
+		wsConns: make(map[net.Conn]struct{}),
 	}
 	fr.server = httptest.NewServer(http.HandlerFunc(fr.serveHTTP))
 	return fr, nil
 }
 
 func (fr *fakeRelay) close() {
+	fr.wsMu.Lock()
+	for c := range fr.wsConns {
+		_ = c.Close()
+	}
+	fr.wsConns = nil
+	fr.wsMu.Unlock()
 	fr.server.Close()
 }
 
@@ -362,7 +385,8 @@ func (fr *fakeRelay) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(path, "/ofrep/v1/evaluate/flags/"):
 		requested := strings.TrimPrefix(path, "/ofrep/v1/evaluate/flags/")
 		if requested != flagKey {
-			body, _ := json.Marshal(map[string]string{"key": requested, "errorCode": "FLAG_NOT_FOUND"})
+			q, _ := json.Marshal(requested)
+			body := []byte(strings.ReplaceAll(fr.fx.ofrepFlagNotFound, "{{FLAG}}", string(q[1:len(q)-1])))
 			fr.writeJSON(w, http.StatusNotFound, body, "")
 			return
 		}
@@ -395,6 +419,13 @@ func (fr *fakeRelay) serveWS(w http.ResponseWriter, r *http.Request) {
 		fr.writeJSON(w, http.StatusUnauthorized, fr.fx.unauthorized, "")
 		return
 	}
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
+		!strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") ||
+		r.Header.Get("Sec-WebSocket-Version") != "13" ||
+		strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key")) == "" {
+		http.Error(w, "invalid websocket handshake", http.StatusBadRequest)
+		return
+	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
@@ -404,7 +435,23 @@ func (fr *fakeRelay) serveWS(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	defer func() { _ = conn.Close() }()
+	fr.wsMu.Lock()
+	if fr.wsConns == nil {
+		fr.wsMu.Unlock()
+		_ = conn.Close()
+		return
+	}
+	fr.wsConns[conn] = struct{}{}
+	fr.wsMu.Unlock()
+	defer func() {
+		fr.wsMu.Lock()
+		delete(fr.wsConns, conn)
+		fr.wsMu.Unlock()
+		_ = conn.Close()
+	}()
+
+	// Snapshot before sending 101 so a flip racing the handshake is not lost.
+	_, sent := ks.snapshot()
 
 	accept := wsAcceptKey(r.Header.Get("Sec-WebSocket-Key"))
 	resp := "HTTP/1.1 101 Switching Protocols\r\n" +
@@ -418,20 +465,49 @@ func (fr *fakeRelay) serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var writeMu sync.Mutex
+	writeFrame := func(opcode byte, payload []byte) error {
+		var frame []byte
+		if len(payload) <= 125 {
+			frame = make([]byte, 0, 2+len(payload))
+			frame = append(frame, 0x80|opcode, byte(len(payload)&0x7f))
+		} else {
+			frame = make([]byte, 0, 4+len(payload))
+			frame = append(frame, 0x80|opcode, 126, byte((len(payload)>>8)&0xff), byte(len(payload)&0xff))
+		}
+		frame = append(frame, payload...)
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
+		_, wErr := conn.Write(frame)
+		return wErr
+	}
+
 	clientClosed := make(chan struct{})
 	go func() {
-		var tmp [64]byte
-		_, _ = conn.Read(tmp[:])
-		close(clientClosed)
+		defer close(clientClosed)
+		for {
+			opcode, payload, rErr := readWSFrame(buf)
+			if rErr != nil {
+				return
+			}
+			switch opcode {
+			case 0x8:
+				return
+			case 0x9:
+				if wErr := writeFrame(0xA, payload); wErr != nil {
+					return
+				}
+			}
+		}
 	}()
 
-	_, sent := ks.snapshot()
 	ticker := time.NewTicker(25 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-clientClosed:
-			_, _ = conn.Write([]byte{0x88, 0x00})
+			_ = writeFrame(0x8, nil)
 			return
 		case <-ticker.C:
 			val, rev := ks.snapshot()
@@ -443,15 +519,54 @@ func (fr *fakeRelay) serveWS(w http.ResponseWriter, r *http.Request) {
 			if len(msg) > 125 {
 				continue
 			}
-			frame := make([]byte, 0, 2+len(msg))
-			frame = append(frame, 0x81, byte(len(msg)&0x7f))
-			frame = append(frame, msg...)
-			_ = conn.SetWriteDeadline(time.Now().Add(2 * time.Second))
-			if _, err := conn.Write(frame); err != nil {
+			if err := writeFrame(0x1, msg); err != nil {
 				return
 			}
 		}
 	}
+}
+
+func readWSFrame(r io.Reader) (byte, []byte, error) {
+	var hdr [2]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, nil, err
+	}
+	opcode := hdr[0] & 0x0f
+	masked := hdr[1]&0x80 != 0
+	length := uint64(hdr[1] & 0x7f)
+	switch length {
+	case 126:
+		var ext [2]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		length = uint64(binary.BigEndian.Uint16(ext[:]))
+	case 127:
+		var ext [8]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		length = binary.BigEndian.Uint64(ext[:])
+	}
+	if length > 64*1024 {
+		return 0, nil, fmt.Errorf("websocket frame too large: %d", length)
+	}
+	var maskKey [4]byte
+	if masked {
+		if _, err := io.ReadFull(r, maskKey[:]); err != nil {
+			return 0, nil, err
+		}
+	}
+	payload := make([]byte, length)
+	if _, err := io.ReadFull(r, payload); err != nil {
+		return 0, nil, err
+	}
+	if masked {
+		for i := range payload {
+			payload[i] ^= maskKey[i%4]
+		}
+	}
+	return opcode, payload, nil
 }
 
 // wsAcceptKey computes the RFC 6455 Sec-WebSocket-Accept value using RFC 3174 SHA-1.

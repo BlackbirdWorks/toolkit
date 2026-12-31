@@ -2,6 +2,7 @@ package drivercheck
 
 import (
 	"bufio"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -110,6 +111,7 @@ func TestFakeRelayRoutesAndWebSocket(t *testing.T) {
 		"Host: " + wsAddr + "\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Version: 13\r\n" +
 		"Sec-WebSocket-Key: " + sampleNonce + "\r\n\r\n"
 	_, err = conn.Write([]byte(req))
 	require.NoError(t, err)
@@ -124,6 +126,16 @@ func TestFakeRelayRoutesAndWebSocket(t *testing.T) {
 			break
 		}
 	}
+	// Send a masked empty Ping frame and verify Pong arrives before flag-flip update.
+	_, err = conn.Write([]byte{0x89, 0x80, 0x00, 0x00, 0x00, 0x00})
+	require.NoError(t, err)
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
+	var pongHdr [2]byte
+	_, err = io.ReadFull(br, pongHdr[:])
+	require.NoError(t, err)
+	assert.Equal(t, byte(0x8A), pongHdr[0])
+	assert.Equal(t, byte(0x00), pongHdr[1])
+
 	ks.flip()
 	require.NoError(t, conn.SetReadDeadline(time.Now().Add(2*time.Second)))
 	var hdr [2]byte
@@ -146,7 +158,14 @@ func TestFakeRelayEdgeCases(t *testing.T) {
 	ks := fr.registerKey(key)
 
 	// waitEvent returns false on timeout without sleeping.
-	ev, ok := ks.waitEvent("never-arrives", 15*time.Millisecond)
+	ev, ok := ks.waitEvent(t.Context(), "never-arrives", 15*time.Millisecond)
+	assert.False(t, ok)
+	assert.Nil(t, ev)
+
+	// waitEvent exits promptly on context cancellation.
+	cCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	ev, ok = ks.waitEvent(cCtx, "never-arrives", 5*time.Second)
 	assert.False(t, ok)
 	assert.Nil(t, ev)
 
@@ -156,7 +175,7 @@ func TestFakeRelayEdgeCases(t *testing.T) {
 	// recordEvents ignores malformed JSON and stores valid events.
 	ks.recordEvents([]byte("{not json"))
 	ks.recordEvents([]byte(`{"events":[{"kind":"tracking","key":"ev1"}]}`))
-	ev, ok = ks.waitEvent("ev1", 500*time.Millisecond)
+	ev, ok = ks.waitEvent(t.Context(), "ev1", 500*time.Millisecond)
 	require.True(t, ok)
 	assert.Equal(t, "tracking", ev["kind"])
 
@@ -168,6 +187,14 @@ func TestFakeRelayEdgeCases(t *testing.T) {
 	require.NoError(t, dErr)
 	_ = resp.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+
+	// WebSocket missing upgrade headers returns 400.
+	badWSReq, rErr := http.NewRequest(http.MethodGet, fr.url()+"/stream/v1/ws/flag/change?apiKey="+key, nil)
+	require.NoError(t, rErr)
+	badWSResp, dErr := client.Do(badWSReq)
+	require.NoError(t, dErr)
+	_ = badWSResp.Body.Close()
+	assert.Equal(t, http.StatusBadRequest, badWSResp.StatusCode)
 
 	// Malformed JSON and missing context extraction branches return nil.
 	assert.Nil(t, extractContextJSON([]byte("{bad")))
