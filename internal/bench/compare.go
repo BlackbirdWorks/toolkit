@@ -43,7 +43,20 @@ func signingField() string {
 }
 
 func cleanupContext(parent context.Context) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.WithoutCancel(parent), teardownTimeout)
+	return proc.CleanupContext(parent, teardownTimeout)
+}
+
+func existingContainerError(st runState) error {
+	existing := st.idMap()
+	if len(existing) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(existing))
+	for k := range existing {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return fmt.Errorf("state.json still records containers (%s); run compare down first", strings.Join(keys, ", "))
 }
 
 func requireMinKeys(keys []string, minCount int, caller string) error {
@@ -54,6 +67,15 @@ func requireMinKeys(keys []string, minCount int, caller string) error {
 }
 
 func runCompareGen(rt *runtime.Runtime, runDir string, opts Options) error {
+	if info, statErr := os.Stat(runDir); statErr == nil && info.IsDir() {
+		if st, err := loadState(runDir); err == nil {
+			if idErr := existingContainerError(st); idErr != nil {
+				return idErr
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	for _, sub := range []string{"sets", "flags", "segs"} {
 		if err := os.MkdirAll(filepath.Join(runDir, "data", sub), 0o750); err != nil {
 			return fmt.Errorf("create data/%s: %w", sub, err)
@@ -209,13 +231,8 @@ func runCompareUp(rt *runtime.Runtime, runDir string, opts Options) error {
 	if err != nil {
 		return err
 	}
-	if existing := st.idMap(); len(existing) > 0 {
-		keys := make([]string, 0, len(existing))
-		for k := range existing {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		return fmt.Errorf("state.json still records containers (%s); run compare down first", strings.Join(keys, ", "))
+	if idErr := existingContainerError(st); idErr != nil {
+		return idErr
 	}
 	st.resetIDs()
 	vkPortStr := strconv.Itoa(opts.ValkeyPort)
@@ -311,7 +328,7 @@ func runCompareDown(rt *runtime.Runtime, runDir string, opts Options) error {
 			delete(ids, name)
 			continue
 		}
-		_, stderr, rmErr := runCapture(cleanCtx, opts.Docker, []string{"rm", "-f", cid}, nil, nil)
+		stderr, rmErr := runTeardownCapture(cleanCtx, opts.Docker, []string{"rm", "-f", cid})
 		if rmErr != nil {
 			errs = append(errs, fmt.Errorf("docker rm -f %s (%s): %w: %s", name, cid, rmErr, strings.TrimSpace(stderr)))
 			continue
@@ -640,11 +657,11 @@ type relayReport struct {
 }
 
 type caseReport struct {
-	Requests    int            `json:"requests"`
-	RPS         pyFloat        `json:"rps"`
+	Codes       map[string]int `json:"codes"`
 	P50Ms       pyFloat        `json:"p50_ms"`
 	P99Ms       pyFloat        `json:"p99_ms"`
-	Codes       map[string]int `json:"codes"`
+	Requests    int            `json:"requests"`
+	RPS         pyFloat        `json:"rps"`
 	Errors      map[string]any `json:"errors"`
 	ValkeyCalls orderedMap     `json:"valkey_calls"`
 	LoadBefore  *string        `json:"load_before"`
@@ -664,7 +681,7 @@ func optionalLoadAvg(procRoot string) *string {
 	return &v
 }
 
-func runCompareRelay(rt *runtime.Runtime, runDir, kind, binary string, opts Options) error {
+func runCompareRelay(rt *runtime.Runtime, runDir, kind, binary string, opts Options) (retErr error) {
 	st, err := loadState(runDir)
 	if err != nil {
 		return err
@@ -693,7 +710,13 @@ func runCompareRelay(rt *runtime.Runtime, runDir, kind, binary string, opts Opti
 	defer func() {
 		cleanCtx, cancel := cleanupContext(rt.Ctx)
 		defer cancel()
-		_, _, _ = runCapture(cleanCtx, opts.Docker, []string{"rm", "-f", cid}, nil, nil)
+		stderr, rmErr := runTeardownCapture(cleanCtx, opts.Docker, []string{"rm", "-f", cid})
+		if rmErr != nil {
+			retErr = errors.Join(
+				retErr,
+				fmt.Errorf("docker rm -f %s (%s): %w: %s", kind, cid, rmErr, strings.TrimSpace(stderr)),
+			)
+		}
 	}()
 
 	readyS, ok := waitReady(rt.Ctx, opts.APIAddr, opts, t0, nil)
@@ -763,7 +786,19 @@ func startRelayContainer(ctx context.Context, runDir, kind string, opts Options)
 	}
 	stdout, stderr, err := runCapture(ctx, opts.Docker, args, nil, nil)
 	if err != nil {
-		return "", fmt.Errorf("start %s container: %w: %s", kind, err, strings.TrimSpace(stderr))
+		runErr := fmt.Errorf("start %s container: %w: %s", kind, err, strings.TrimSpace(stderr))
+		if cid := strings.TrimSpace(stdout); cid != "" {
+			cleanCtx, cancel := cleanupContext(ctx)
+			defer cancel()
+			rmStderr, rmErr := runTeardownCapture(cleanCtx, opts.Docker, []string{"rm", "-f", cid})
+			if rmErr != nil {
+				return "", errors.Join(
+					runErr,
+					fmt.Errorf("docker rm -f %s (%s): %w: %s", kind, cid, rmErr, strings.TrimSpace(rmStderr)),
+				)
+			}
+		}
+		return "", runErr
 	}
 	return strings.TrimSpace(stdout), nil
 }
@@ -1171,21 +1206,34 @@ func buildReportLines(
 ) ([]string, error) {
 	goCases := goObj.getObj("cases")
 	rsCases := rsObj.getObj("cases")
-	if goCases == nil {
-		goCases = &orderedObj{}
+	if goCases == nil || len(goCases.keys) == 0 {
+		if msg := goObj.getString("error"); msg != "" {
+			return nil, fmt.Errorf("go.json has no cases (error: %s)", msg)
+		}
+		return nil, errors.New("go.json has no cases")
 	}
 	if rsCases == nil {
 		rsCases = &orderedObj{}
 	}
 	for _, c := range goCases.keys {
-		if goCases.getObj(c) == nil {
+		g := goCases.getObj(c)
+		if g == nil {
 			return nil, fmt.Errorf("go.json case %q is missing or not an object", c)
 		}
-		if rsCases.getObj(c) == nil {
+		r := rsCases.getObj(c)
+		if r == nil {
 			if msg := rsObj.getString("error"); msg != "" {
 				return nil, fmt.Errorf("rust.json missing case %q (error: %s)", c, msg)
 			}
 			return nil, fmt.Errorf("rust.json missing case %q", c)
+		}
+		for _, field := range []string{"rps", "p50_ms", "p99_ms"} {
+			if _, ok := asFloat(g.get(field)); !ok {
+				return nil, fmt.Errorf("go.json case %q missing numeric %s", c, field)
+			}
+			if _, ok := asFloat(r.get(field)); !ok {
+				return nil, fmt.Errorf("rust.json case %q missing numeric %s", c, field)
+			}
 		}
 	}
 	lines := []string{

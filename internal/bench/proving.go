@@ -51,6 +51,7 @@ func startNativeRelay(ctx context.Context, runDir, binary, config string, opts O
 		return nil, fmt.Errorf("create relay.log: %w", err)
 	}
 	cmd := proc.Command(ctx, binary)
+	cmd.Reap = true
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"SEMAPHORE_CONFIG=" + filepath.Join(runDir, config),

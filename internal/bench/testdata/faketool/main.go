@@ -19,7 +19,8 @@ import (
 type fakeConfig struct {
 	DockerLog            string   `json:"docker_log"`
 	DockerFailRun        bool     `json:"docker_fail_run"`
-	DockerFailRelay      bool     `json:"docker_fail_relay"`
+	DockerFailRelay       bool     `json:"docker_fail_relay"`
+	DockerFailRelayWithID bool     `json:"docker_fail_relay_with_id"`
 	DockerFailPort       string   `json:"docker_fail_port"`
 	DockerFailExec       bool     `json:"docker_fail_exec"`
 	DockerFailCluster    bool     `json:"docker_fail_cluster"`
@@ -114,6 +115,9 @@ func runFakeDocker(cfg fakeConfig, args []string) int {
 			return 1
 		}
 		if cfg.DockerFailRelay && strings.Contains(strings.Join(args, " "), "debian:stable-slim") {
+			if cfg.DockerFailRelayWithID {
+				_, _ = fmt.Println("cid-orphan-999")
+			}
 			_, _ = fmt.Fprintln(os.Stderr, "docker relay failed")
 			return 1
 		}

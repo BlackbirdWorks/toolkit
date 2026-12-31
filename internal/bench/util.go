@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -61,13 +62,28 @@ func loadState(runDir string) (runState, error) {
 	return st, nil
 }
 
-func saveState(runDir string, st runState) error {
+func saveState(runDir string, st runState) (retErr error) {
 	data, err := json.MarshalIndent(st, "", " ")
 	if err != nil {
 		return fmt.Errorf("marshal state.json: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(runDir, "state.json"), data, 0o600); err != nil {
-		return fmt.Errorf("write state.json: %w", err)
+	tmp, err := os.CreateTemp(runDir, ".state.json.*")
+	if err != nil {
+		return fmt.Errorf("create temp state.json: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		if retErr != nil {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	_, writeErr := tmp.Write(data)
+	closeErr := tmp.Close()
+	if err = errors.Join(writeErr, closeErr); err != nil {
+		return fmt.Errorf("write temp state.json: %w", err)
+	}
+	if err = os.Rename(tmpPath, filepath.Join(runDir, "state.json")); err != nil {
+		return fmt.Errorf("rename state.json: %w", err)
 	}
 	return nil
 }
@@ -197,6 +213,15 @@ func httpDoJSON(
 		}
 	}
 	return httpResponse{status: resp.StatusCode, headers: lower, body: raw}, nil
+}
+
+func runTeardownCapture(ctx context.Context, name string, args []string) (string, error) {
+	cmd := proc.Command(ctx, name, args...)
+	cmd.StopTimeout = 2 * time.Second
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	return stderr.String(), err
 }
 
 func runCapture(

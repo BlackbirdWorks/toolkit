@@ -231,6 +231,7 @@ func runTrain(rt *runtime.Runtime, runDir, binary, loadgen string, opts Options)
 		return err
 	}
 	cmd := proc.Command(rt.Ctx, absBin)
+	cmd.Reap = true
 	cmd.Env = envList("SEMAPHORE_CONFIG=" + filepath.Join(cfgDir, "bootstrap.yaml"))
 	cmd.Stdout = logFile
 	cmd.Stderr = logFile

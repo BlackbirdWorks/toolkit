@@ -27,40 +27,49 @@ import (
 )
 
 type fakeConfig struct {
-	DockerLog           string   `json:"docker_log,omitempty"`
-	DockerFailRun       bool     `json:"docker_fail_run,omitempty"`
-	DockerFailRelay     bool     `json:"docker_fail_relay,omitempty"`
-	DockerFailPort      string   `json:"docker_fail_port,omitempty"`
-	DockerFailExec      bool     `json:"docker_fail_exec,omitempty"`
-	DockerFailCluster   bool     `json:"docker_fail_cluster,omitempty"`
-	DockerFailSCARD     bool     `json:"docker_fail_scard,omitempty"`
-	DockerFailRM        bool     `json:"docker_fail_rm,omitempty"`
-	DockerFailInspect   bool     `json:"docker_fail_inspect,omitempty"`
-	DockerFailPingCount int      `json:"docker_fail_ping_count,omitempty"`
-	PingSeqFile         string   `json:"ping_seq_file,omitempty"`
-	DockerFailCmdStats  int      `json:"docker_fail_cmd_stats_call,omitempty"`
-	CmdStatsSeqFile     string   `json:"cmd_stats_seq_file,omitempty"`
-	ClusterNotReady     bool     `json:"cluster_not_ready,omitempty"`
-	ClusterFailInfo     bool     `json:"cluster_fail_info,omitempty"`
-	S3Port              string   `json:"s3_port,omitempty"`
-	StatsUnit           string   `json:"stats_unit,omitempty"`
-	StatsSeqFile        string   `json:"stats_seq_file,omitempty"`
-	StatsModes          []string `json:"stats_modes,omitempty"`
-	StatsRaw            string   `json:"stats_raw,omitempty"`
-	StatsZeroCPU        bool     `json:"stats_zero_cpu,omitempty"`
-	IncCmdStats         bool     `json:"inc_cmd_stats,omitempty"`
-	LongLogs            bool     `json:"long_logs,omitempty"`
-	AWSFail             bool     `json:"aws_fail,omitempty"`
-	AWSFailSync         bool     `json:"aws_fail_sync,omitempty"`
-	AWSFailCpChanged    bool     `json:"aws_fail_cp_changed,omitempty"`
-	AWSFailCpRestore    bool     `json:"aws_fail_cp_restore,omitempty"`
-	S3ChangedFile       string   `json:"s3_changed_file,omitempty"`
-	AWSLog              string   `json:"aws_log,omitempty"`
-	LoadgenFail         bool     `json:"loadgen_fail,omitempty"`
-	LoadgenFailWarmup   bool     `json:"loadgen_fail_warmup,omitempty"`
-	LoadgenBadJSON      bool     `json:"loadgen_bad_json,omitempty"`
-	LoadgenBadStatus    string   `json:"loadgen_bad_status,omitempty"`
-	TrainCheckWrong     bool     `json:"train_check_wrong,omitempty"`
+	DockerLog             string   `json:"docker_log,omitempty"`
+	DockerFailRun         bool     `json:"docker_fail_run,omitempty"`
+	DockerFailRelay       bool     `json:"docker_fail_relay,omitempty"`
+	DockerFailRelayWithID bool     `json:"docker_fail_relay_with_id,omitempty"`
+	DockerFailPort        string   `json:"docker_fail_port,omitempty"`
+	DockerFailExec        bool     `json:"docker_fail_exec,omitempty"`
+	DockerFailCluster     bool     `json:"docker_fail_cluster,omitempty"`
+	DockerFailSCARD       bool     `json:"docker_fail_scard,omitempty"`
+	DockerFailRM          bool     `json:"docker_fail_rm,omitempty"`
+	DockerFailInspect     bool     `json:"docker_fail_inspect,omitempty"`
+	DockerFailPingCount   int      `json:"docker_fail_ping_count,omitempty"`
+	PingSeqFile           string   `json:"ping_seq_file,omitempty"`
+	DockerFailCmdStats    int      `json:"docker_fail_cmd_stats_call,omitempty"`
+	CmdStatsSeqFile       string   `json:"cmd_stats_seq_file,omitempty"`
+	ClusterNotReady       bool     `json:"cluster_not_ready,omitempty"`
+	ClusterFailInfo       bool     `json:"cluster_fail_info,omitempty"`
+	S3Port                string   `json:"s3_port,omitempty"`
+	StatsUnit             string   `json:"stats_unit,omitempty"`
+	StatsSeqFile          string   `json:"stats_seq_file,omitempty"`
+	StatsModes            []string `json:"stats_modes,omitempty"`
+	StatsRaw              string   `json:"stats_raw,omitempty"`
+	StatsZeroCPU          bool     `json:"stats_zero_cpu,omitempty"`
+	IncCmdStats           bool     `json:"inc_cmd_stats,omitempty"`
+	LongLogs              bool     `json:"long_logs,omitempty"`
+	AWSFail               bool     `json:"aws_fail,omitempty"`
+	AWSFailSync           bool     `json:"aws_fail_sync,omitempty"`
+	AWSFailCpChanged      bool     `json:"aws_fail_cp_changed,omitempty"`
+	AWSFailCpRestore      bool     `json:"aws_fail_cp_restore,omitempty"`
+	S3ChangedFile         string   `json:"s3_changed_file,omitempty"`
+	AWSLog                string   `json:"aws_log,omitempty"`
+	LoadgenFail           bool     `json:"loadgen_fail,omitempty"`
+	LoadgenFailWarmup     bool     `json:"loadgen_fail_warmup,omitempty"`
+	LoadgenBadJSON        bool     `json:"loadgen_bad_json,omitempty"`
+	LoadgenBadStatus      string   `json:"loadgen_bad_status,omitempty"`
+	TrainCheckWrong       bool     `json:"train_check_wrong,omitempty"`
+}
+
+type fakeRelayMeta struct {
+	Addr     string `json:"addr"`
+	ProcRoot string `json:"proc_root,omitempty"`
+	Early    bool   `json:"early,omitempty"`
+	LogLines int    `json:"log_lines,omitempty"`
+	FlagErr  bool   `json:"flag_err,omitempty"`
 }
 
 type fakeTools struct {
@@ -259,11 +268,47 @@ func TestCompareReportRegressions(t *testing.T) {
 		assert.Contains(t, stderr, "non-positive rps")
 	})
 
+	t.Run("go json with no cases returns error and omits result.md", func(t *testing.T) {
+		t.Parallel()
+		runDir := t.TempDir()
+		goJSON := `{"kind":"go","ready_s":null,"error":"not ready in 120 s"}`
+		rsJSON := `{"kind":"rust","cases":{"a_single_plain":{"rps":10,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":5},"errors":{}}}}`
+		require.NoError(t, os.WriteFile(filepath.Join(runDir, "go.json"), []byte(goJSON), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(runDir, "rust.json"), []byte(rsJSON), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(runDir, "go.equality.json"), []byte(`[]`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(runDir, "rust.equality.json"), []byte(`[]`), 0o600))
+
+		code, _, stderr := runCLI(t, "bench", "compare", "report", runDir)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stderr, "go.json has no cases")
+		assert.Contains(t, stderr, "not ready in 120 s")
+		_, statErr := os.Stat(filepath.Join(runDir, "result.md"))
+		assert.ErrorIs(t, statErr, os.ErrNotExist)
+	})
+
+	t.Run("rust case missing rps returns error and omits result.md", func(t *testing.T) {
+		t.Parallel()
+		runDir := t.TempDir()
+		goJSON := `{"kind":"go","cases":{"a_single_plain":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":5},"errors":{}}}}`
+		rsJSON := `{"kind":"rust","cases":{"a_single_plain":{"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":5},"errors":{}}}}`
+		require.NoError(t, os.WriteFile(filepath.Join(runDir, "go.json"), []byte(goJSON), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(runDir, "rust.json"), []byte(rsJSON), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(runDir, "go.equality.json"), []byte(`[]`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(runDir, "rust.equality.json"), []byte(`[]`), 0o600))
+
+		code, _, stderr := runCLI(t, "bench", "compare", "report", runDir)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stderr, "rust.json")
+		assert.Contains(t, stderr, "rps")
+		_, statErr := os.Stat(filepath.Join(runDir, "result.md"))
+		assert.ErrorIs(t, statErr, os.ErrNotExist)
+	})
+
 	t.Run("python rounding boundaries 2.665, 2.675, 2.685 and float 0.0", func(t *testing.T) {
 		t.Parallel()
 		runDir := t.TempDir()
-		goJSON := `{"kind":"go","ready_s":2.665,"idle_after_load_cpu_pct":0.0,"peak_mib":12.0,"s3_change_s":2.675,"cases":{}}`
-		rsJSON := `{"kind":"rust","ready_s":2.685,"idle_after_load_cpu_pct":0.0,"peak_mib":12.0,"s3_change_s":2.685,"cases":{}}`
+		goJSON := `{"kind":"go","ready_s":2.665,"idle_after_load_cpu_pct":0.0,"peak_mib":12.0,"s3_change_s":2.675,"cases":{"c":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":1},"errors":{}}}}`
+		rsJSON := `{"kind":"rust","ready_s":2.685,"idle_after_load_cpu_pct":0.0,"peak_mib":12.0,"s3_change_s":2.685,"cases":{"c":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":1},"errors":{}}}}`
 		require.NoError(t, os.WriteFile(filepath.Join(runDir, "go.json"), []byte(goJSON), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(runDir, "rust.json"), []byte(rsJSON), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(runDir, "go.equality.json"), []byte(`[]`), 0o600))
@@ -280,8 +325,22 @@ func TestCompareReportRegressions(t *testing.T) {
 	t.Run("json equality preserves large integer precision and 1 vs 1.0 equivalence", func(t *testing.T) {
 		t.Parallel()
 		runDir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(runDir, "go.json"), []byte(`{"cases":{}}`), 0o600))
-		require.NoError(t, os.WriteFile(filepath.Join(runDir, "rust.json"), []byte(`{"cases":{}}`), 0o600))
+		require.NoError(
+			t,
+			os.WriteFile(
+				filepath.Join(runDir, "go.json"),
+				[]byte(`{"cases":{"c":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":1},"errors":{}}}}`),
+				0o600,
+			),
+		)
+		require.NoError(
+			t,
+			os.WriteFile(
+				filepath.Join(runDir, "rust.json"),
+				[]byte(`{"cases":{"c":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":1},"errors":{}}}}`),
+				0o600,
+			),
+		)
 		ge := `[` +
 			`{"req":["POST","/big","",{}],"status":200,"body":"{\"n\":9007199254740992}"},` +
 			`{"req":["POST","/eq","",{}],"status":200,"body":"{\"n\":1}"}` +
@@ -581,7 +640,7 @@ func TestTeardownAndHealthRegressions(t *testing.T) {
 		procRoot := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(procRoot, "loadavg"), []byte("0.1 0.1 0.1 1/1 1\n"), 0o600))
 		apiAddr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
-		meta, err := json.Marshal(map[string]any{"addr": apiAddr, "proc_root": procRoot})
+		meta, err := json.Marshal(fakeRelayMeta{Addr: apiAddr, ProcRoot: procRoot})
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(rDir, "fake-relay.json"), meta, 0o600))
 		ports := fmt.Sprintf("%d,%d,%d", freePort(t), freePort(t), freePort(t))
@@ -595,7 +654,11 @@ func TestTeardownAndHealthRegressions(t *testing.T) {
 		logBytes, err := os.ReadFile(logPath)
 		require.NoError(t, err)
 		logStr := string(logBytes)
-		assert.Less(t, strings.Index(logStr, " PING"), strings.Index(logStr, "--cluster create"))
+		pingIdx := strings.Index(logStr, " PING")
+		createIdx := strings.Index(logStr, "--cluster create")
+		require.NotEqual(t, -1, pingIdx, "expected PING in docker log:\n%s", logStr)
+		require.NotEqual(t, -1, createIdx, "expected --cluster create in docker log:\n%s", logStr)
+		assert.Less(t, pingIdx, createIdx)
 	})
 
 	t.Run("train cancelled mid-run still calls docker rm", func(t *testing.T) {
@@ -663,7 +726,7 @@ func TestTeardownAndHealthRegressions(t *testing.T) {
 		rDir := t.TempDir()
 		pRoot := t.TempDir()
 		api := fmt.Sprintf("127.0.0.1:%d", freePort(t))
-		meta, err := json.Marshal(map[string]any{"addr": api, "proc_root": pRoot})
+		meta, err := json.Marshal(fakeRelayMeta{Addr: api, ProcRoot: pRoot})
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(rDir, "fake-relay.json"), meta, 0o600))
 		code, _, stderr := runCLI(t, "bench", "proving", "public",
@@ -826,7 +889,7 @@ func TestTeardownAndHealthRegressions(t *testing.T) {
 		api := strings.TrimPrefix(srv.URL, "http://")
 		rDir := t.TempDir()
 		pRoot := t.TempDir()
-		meta, err := json.Marshal(map[string]any{"addr": api, "proc_root": pRoot})
+		meta, err := json.Marshal(fakeRelayMeta{Addr: api, ProcRoot: pRoot})
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(rDir, "fake-relay.json"), meta, 0o600))
 		code, _, stderr := runCLI(t, "bench", "proving", "public",
@@ -1005,8 +1068,8 @@ func TestBenchAdditionalEdgeCoverage(t *testing.T) {
 			})
 		}
 		rDir := t.TempDir()
-		goJSON := `{"ready_s":1.5e2,"s3_change_s":-0.0,"peak_mib":0.004,"idle_after_load_cpu_pct":0,"binary_bytes":null,"oom":true,"load_start":false,"load_end":1e99999,"cases":{}}`
-		rsJSON := `{"ready_s":150,"s3_change_s":0.0,"peak_mib":0.004,"idle_after_load_cpu_pct":"text","binary_bytes":10,"oom":false,"load_start":[1,2],"load_end":1e99999,"cases":{}}`
+		goJSON := `{"ready_s":1.5e2,"s3_change_s":-0.0,"peak_mib":0.004,"idle_after_load_cpu_pct":0,"binary_bytes":null,"oom":true,"load_start":false,"load_end":1e99999,"cases":{"c":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":1},"errors":{}}}}`
+		rsJSON := `{"ready_s":150,"s3_change_s":0.0,"peak_mib":0.004,"idle_after_load_cpu_pct":"text","binary_bytes":10,"oom":false,"load_start":[1,2],"load_end":1e99999,"cases":{"c":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":1},"errors":{}}}}`
 		ge := `[` +
 			`{"req":["POST","/o","",{"a":1}],"status":200,"body":"{\"a\":1,\"b\":2}"},` +
 			`{"req":["POST","/k","",{}],"status":200,"body":"{\"a\":1}"},` +
@@ -1041,8 +1104,22 @@ func TestBenchAdditionalEdgeCoverage(t *testing.T) {
 
 		// result.md blocked by directory returns error.
 		rDir2 := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(rDir2, "go.json"), []byte(`{"cases":{}}`), 0o600))
-		require.NoError(t, os.WriteFile(filepath.Join(rDir2, "rust.json"), []byte(`{"cases":{}}`), 0o600))
+		require.NoError(
+			t,
+			os.WriteFile(
+				filepath.Join(rDir2, "go.json"),
+				[]byte(`{"cases":{"c":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":1},"errors":{}}}}`),
+				0o600,
+			),
+		)
+		require.NoError(
+			t,
+			os.WriteFile(
+				filepath.Join(rDir2, "rust.json"),
+				[]byte(`{"cases":{"c":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":1},"errors":{}}}}`),
+				0o600,
+			),
+		)
 		require.NoError(t, os.WriteFile(filepath.Join(rDir2, "go.equality.json"), []byte(`[]`), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(rDir2, "rust.equality.json"), []byte(`[]`), 0o600))
 		require.NoError(t, os.MkdirAll(filepath.Join(rDir2, "result.md"), 0o750))
@@ -1200,7 +1277,7 @@ func TestBenchAdditionalEdgeCoverage(t *testing.T) {
 			rDir := t.TempDir()
 			pRoot := t.TempDir()
 			api := fmt.Sprintf("127.0.0.1:%d", freePort(t))
-			meta, err := json.Marshal(map[string]any{"addr": api, "proc_root": pRoot})
+			meta, err := json.Marshal(fakeRelayMeta{Addr: api, ProcRoot: pRoot})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(rDir, "fake-relay.json"), meta, 0o600))
 			ports := fmt.Sprintf("%d,%d,%d", freePort(t), freePort(t), freePort(t))
@@ -1218,7 +1295,7 @@ func TestBenchAdditionalEdgeCoverage(t *testing.T) {
 			ft := newFakeTools(t, baseBin, fakeConfig{S3Port: s3Port})
 			rDir := t.TempDir()
 			api := fmt.Sprintf("127.0.0.1:%d", freePort(t))
-			meta, err := json.Marshal(map[string]any{"addr": api})
+			meta, err := json.Marshal(fakeRelayMeta{Addr: api})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(rDir, "fake-relay.json"), meta, 0o600))
 			code, _, stderr := runCLI(t, "bench", "proving", "public",
@@ -1235,7 +1312,7 @@ func TestBenchAdditionalEdgeCoverage(t *testing.T) {
 			ft := newFakeTools(t, baseBin, fakeConfig{S3Port: s3Port})
 			rDir := t.TempDir()
 			api := fmt.Sprintf("127.0.0.1:%d", freePort(t))
-			meta, err := json.Marshal(map[string]any{"addr": api})
+			meta, err := json.Marshal(fakeRelayMeta{Addr: api})
 			require.NoError(t, err)
 			require.NoError(t, os.WriteFile(filepath.Join(rDir, "fake-relay.json"), meta, 0o600))
 			code, _, stderr := runCLI(t, "bench", "train",
@@ -1969,7 +2046,7 @@ func TestBenchAdditionalEdgeCoverage(t *testing.T) {
 				} else if strings.HasPrefix(tc.name, "proving ") || strings.HasPrefix(tc.name, "train ") {
 					targetAPI = fmt.Sprintf("127.0.0.1:%d", freePort(t))
 					pRoot := t.TempDir()
-					meta, err := json.Marshal(map[string]any{"addr": targetAPI, "proc_root": pRoot})
+					meta, err := json.Marshal(fakeRelayMeta{Addr: targetAPI, ProcRoot: pRoot})
 					require.NoError(t, err)
 					require.NoError(t, os.WriteFile(filepath.Join(rDir, "fake-relay.json"), meta, 0o600))
 				}
@@ -2364,7 +2441,7 @@ func TestBenchFailureModes(t *testing.T) {
 			apiAddr := srvAddr
 			if strings.HasPrefix(tc.name, "train ") || strings.HasPrefix(tc.name, "proving ") {
 				apiAddr = fmt.Sprintf("127.0.0.1:%d", freePort(t))
-				meta, err := json.Marshal(map[string]any{"addr": apiAddr, "proc_root": procRoot})
+				meta, err := json.Marshal(fakeRelayMeta{Addr: apiAddr, ProcRoot: procRoot})
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(filepath.Join(runDir, "fake-relay.json"), meta, 0o600))
 			} else {
@@ -2614,7 +2691,7 @@ func TestProving(t *testing.T) {
 		procRoot := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(procRoot, "loadavg"), []byte("0.33 0.20 0.10 1/10 1\n"), 0o600))
 		apiAddr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
-		meta, err := json.Marshal(map[string]any{"addr": apiAddr, "proc_root": procRoot})
+		meta, err := json.Marshal(fakeRelayMeta{Addr: apiAddr, ProcRoot: procRoot})
 		require.NoError(t, err)
 		require.NoError(t, os.WriteFile(filepath.Join(runDir, "fake-relay.json"), meta, 0o600))
 		return runDir, procRoot, apiAddr
@@ -2736,17 +2813,26 @@ func TestProving(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			done <- bench.ServeDelayedProxy(ctx, proxyLn, upLn.Addr().String(), 5*time.Millisecond)
+			done <- bench.ServeDelayedProxy(ctx, proxyLn, upLn.Addr().String(), 20*time.Millisecond)
 		}()
 		var dialer net.Dialer
 		conn, err := dialer.DialContext(ctx, "tcp", proxyAddr)
 		require.NoError(t, err)
+		require.NoError(t, conn.SetDeadline(time.Now().Add(5*time.Second)))
 		payload := bytes.Repeat([]byte("a"), 1024)
-		for range 300 {
+		sawErr := false
+		for range 400 {
 			if _, wErr := conn.Write(payload); wErr != nil {
+				sawErr = true
 				break
 			}
 		}
+		if !sawErr {
+			var b [1]byte
+			_, rErr := conn.Read(b[:])
+			sawErr = rErr != nil
+		}
+		assert.True(t, sawErr, "expected proxied connection to close after upstream closed")
 		_ = conn.Close()
 		cancel()
 		assert.NoError(t, <-done)
@@ -2860,7 +2946,7 @@ func TestDockerStatsAndProcfsEdges(t *testing.T) {
 		ft := newFakeTools(t, baseBin, fakeConfig{S3Port: s3Port})
 		rDir := t.TempDir()
 		api := fmt.Sprintf("127.0.0.1:%d", freePort(t))
-		meta, mErr := json.Marshal(map[string]any{"addr": api, "early": true, "log_lines": 60})
+		meta, mErr := json.Marshal(fakeRelayMeta{Addr: api, Early: true, LogLines: 60})
 		require.NoError(t, mErr)
 		require.NoError(t, os.WriteFile(filepath.Join(rDir, "fake-relay.json"), meta, 0o600))
 		c, _, se := runCLI(t, "bench", "train",
@@ -2875,8 +2961,22 @@ func TestDockerStatsAndProcfsEdges(t *testing.T) {
 	t.Run("compare report covers pyRepr and jsonValuesEqual edges", func(t *testing.T) {
 		t.Parallel()
 		runDir := t.TempDir()
-		require.NoError(t, os.WriteFile(filepath.Join(runDir, "go.json"), []byte(`{"cases":{}}`), 0o600))
-		require.NoError(t, os.WriteFile(filepath.Join(runDir, "rust.json"), []byte(`{"cases":{}}`), 0o600))
+		require.NoError(
+			t,
+			os.WriteFile(
+				filepath.Join(runDir, "go.json"),
+				[]byte(`{"cases":{"c":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":1},"errors":{}}}}`),
+				0o600,
+			),
+		)
+		require.NoError(
+			t,
+			os.WriteFile(
+				filepath.Join(runDir, "rust.json"),
+				[]byte(`{"cases":{"c":{"rps":100,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":1},"errors":{}}}}`),
+				0o600,
+			),
+		)
 		ge := `[` +
 			`{"req":["POST","/r","",{"a":"x\ry"}],"status":200,"body":"[1,2]"},` +
 			`{"req":["POST","/m","",{}],"status":200,"body":"{\"a\":1,\"b\":2}"},` +
@@ -2932,7 +3032,7 @@ func TestDockerStatsAndProcfsEdges(t *testing.T) {
 		pRoot := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(pRoot, "loadavg"), []byte(""), 0o600))
 		api := fmt.Sprintf("127.0.0.1:%d", freePort(t))
-		meta, mErr := json.Marshal(map[string]any{"addr": api, "proc_root": pRoot})
+		meta, mErr := json.Marshal(fakeRelayMeta{Addr: api, ProcRoot: pRoot})
 		require.NoError(t, mErr)
 		require.NoError(t, os.WriteFile(filepath.Join(rDir, "fake-relay.json"), meta, 0o600))
 		c, so, se := runCLI(t, "bench", "proving", "request",
@@ -2964,7 +3064,7 @@ func TestDockerStatsAndProcfsEdges(t *testing.T) {
 		rDir := t.TempDir()
 		pRoot := t.TempDir()
 		api := fmt.Sprintf("127.0.0.1:%d", freePort(t))
-		meta, mErr := json.Marshal(map[string]any{"addr": api, "proc_root": pRoot, "flag_err": true})
+		meta, mErr := json.Marshal(fakeRelayMeta{Addr: api, ProcRoot: pRoot, FlagErr: true})
 		require.NoError(t, mErr)
 		require.NoError(t, os.WriteFile(filepath.Join(rDir, "fake-relay.json"), meta, 0o600))
 		c, so, se := runCLI(t, "bench", "proving", "public",
@@ -2995,7 +3095,7 @@ func TestBenchErrorPaths(t *testing.T) {
 			wantErr:  "invalid relay kind",
 		},
 		{
-			name: "compare report missing cases succeeds",
+			name: "compare report missing cases fails",
 			setup: func(t *testing.T, dir string) []string {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "go.json"), []byte(`{}`), 0o600))
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "rust.json"), []byte(`{}`), 0o600))
@@ -3003,7 +3103,8 @@ func TestBenchErrorPaths(t *testing.T) {
 				require.NoError(t, os.WriteFile(filepath.Join(dir, "rust.equality.json"), []byte(`[]`), 0o600))
 				return []string{"bench", "compare", "report", dir}
 			},
-			wantCode: runtime.ExitOK,
+			wantCode: runtime.ExitFailure,
+			wantErr:  "go.json has no cases",
 		},
 		{
 			name: "compare report invalid equality json",
@@ -3075,4 +3176,118 @@ func TestBenchErrorPaths(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCompareGenRefusesExistingIDs(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	state := `{"ids":{"vk":"cid-old-1","s3":"cid-old-2"}}`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "state.json"), []byte(state), 0o600))
+	code, _, stderr := runCLI(t, "bench", "compare", "gen", dir)
+	assert.Equal(t, runtime.ExitFailure, code)
+	assert.Contains(t, stderr, "s3")
+	assert.Contains(t, stderr, "vk")
+	assert.Contains(t, stderr, "compare down")
+
+	badDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(badDir, "state.json"), []byte(`{bad`), 0o600))
+	code, _, stderr = runCLI(t, "bench", "compare", "gen", badDir)
+	assert.Equal(t, runtime.ExitFailure, code)
+	assert.Contains(t, stderr, "parse state.json")
+}
+
+func TestCompareRelayCleanupErrors(t *testing.T) {
+	t.Parallel()
+	baseBin := buildFakeToolBin(t)
+	s3Port := newFakeHealthServer(t)
+
+	t.Run("deferred rm failure is returned", func(t *testing.T) {
+		t.Parallel()
+		ft := newFakeTools(t, baseBin, fakeConfig{S3Port: s3Port, DockerFailRM: true})
+		dir := t.TempDir()
+		code, _, stderr := runCLI(t, "bench", "compare", "gen", dir)
+		require.Equal(t, runtime.ExitOK, code, stderr)
+		code, _, stderr = runCLI(t, "bench", "compare", "up",
+			"--docker", ft.docker, "--aws", ft.aws, "--health-interval", "0s", dir)
+		require.Equal(t, runtime.ExitOK, code, stderr)
+		relayBin := filepath.Join(dir, "fake-bin")
+		require.NoError(t, os.WriteFile(relayBin, []byte("x"), 0o700))
+		apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer apiSrv.Close()
+		code, _, stderr = runCLI(t, "bench", "compare", "relay",
+			"--docker", ft.docker, "--aws", ft.aws, "--loadgen", ft.loadgen,
+			"--api-addr", strings.TrimPrefix(apiSrv.URL, "http://"),
+			"--ready-timeout", "50ms", "--poll-interval", "0s",
+			dir, "rust", relayBin)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stderr, "docker rm -f rust")
+	})
+
+	t.Run("docker run failure with printed id removes container", func(t *testing.T) {
+		t.Parallel()
+		logPath := filepath.Join(t.TempDir(), "docker.log")
+		ft := newFakeTools(t, baseBin, fakeConfig{
+			S3Port:                s3Port,
+			DockerLog:             logPath,
+			DockerFailRelay:       true,
+			DockerFailRelayWithID: true,
+		})
+		dir := t.TempDir()
+		code, _, stderr := runCLI(t, "bench", "compare", "gen", dir)
+		require.Equal(t, runtime.ExitOK, code, stderr)
+		code, _, stderr = runCLI(t, "bench", "compare", "up",
+			"--docker", ft.docker, "--aws", ft.aws, "--health-interval", "0s", dir)
+		require.Equal(t, runtime.ExitOK, code, stderr)
+		relayBin := filepath.Join(dir, "fake-bin")
+		require.NoError(t, os.WriteFile(relayBin, []byte("x"), 0o700))
+		code, _, stderr = runCLI(t, "bench", "compare", "relay",
+			"--docker", ft.docker, "--aws", ft.aws, "--loadgen", ft.loadgen,
+			dir, "rust", relayBin)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stderr, "start rust container")
+		logBytes, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(logBytes), "rm -f cid-orphan-999")
+	})
+
+	t.Run("docker run failure with printed id reports rm failure", func(t *testing.T) {
+		t.Parallel()
+		ft := newFakeTools(t, baseBin, fakeConfig{
+			S3Port:                s3Port,
+			DockerFailRelay:       true,
+			DockerFailRelayWithID: true,
+			DockerFailRM:          true,
+		})
+		dir := t.TempDir()
+		code, _, stderr := runCLI(t, "bench", "compare", "gen", dir)
+		require.Equal(t, runtime.ExitOK, code, stderr)
+		code, _, stderr = runCLI(t, "bench", "compare", "up",
+			"--docker", ft.docker, "--aws", ft.aws, "--health-interval", "0s", dir)
+		require.Equal(t, runtime.ExitOK, code, stderr)
+		relayBin := filepath.Join(dir, "fake-bin")
+		require.NoError(t, os.WriteFile(relayBin, []byte("x"), 0o700))
+		code, _, stderr = runCLI(t, "bench", "compare", "relay",
+			"--docker", ft.docker, "--aws", ft.aws, "--loadgen", ft.loadgen,
+			dir, "rust", relayBin)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stderr, "start rust container")
+		assert.Contains(t, stderr, "docker rm -f rust")
+	})
+
+	t.Run("go case missing rps returns error", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		goJSON := `{"kind":"go","cases":{"a_single_plain":{"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":5},"errors":{}}}}`
+		rsJSON := `{"kind":"rust","cases":{"a_single_plain":{"rps":10,"p50_ms":1.0,"p99_ms":2.0,"codes":{"200":5},"errors":{}}}}`
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.json"), []byte(goJSON), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "rust.json"), []byte(rsJSON), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "go.equality.json"), []byte(`[]`), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "rust.equality.json"), []byte(`[]`), 0o600))
+		code, _, stderr := runCLI(t, "bench", "compare", "report", dir)
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Contains(t, stderr, "go.json")
+		assert.Contains(t, stderr, "rps")
+	})
 }

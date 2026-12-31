@@ -73,7 +73,22 @@ func NotifyContext(
 	}
 }
 
-// Cmd is an exec.Cmd that follows the rule of this package. Start it with Run, Output or CombinedOutput.
+// CleanupContext returns a bounded context detached from parent's cancellation so teardown still
+// runs after a first signal. If parent came from NotifyContext, a second signal cancels it at once.
+func CleanupContext(parent context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), timeout)
+	force, ok := parent.Value(forceKey{}).(context.Context)
+	if !ok {
+		return ctx, cancel
+	}
+	stop := context.AfterFunc(force, cancel)
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// Cmd is an exec.Cmd that follows the rule of this package. Start it with Run, Output, CombinedOutput, or Start and Wait.
 type Cmd struct {
 	*exec.Cmd
 

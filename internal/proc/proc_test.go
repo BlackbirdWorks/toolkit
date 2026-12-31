@@ -224,3 +224,31 @@ func TestSignalIsTheCause(t *testing.T) {
 		})
 	}
 }
+
+func TestCleanupContextSecondSignal(t *testing.T) {
+	t.Parallel()
+
+	signals := make(chan os.Signal)
+	restored := make(chan struct{})
+	ctx, stop := proc.NotifyContext(context.Background(), signals, func() { close(restored) })
+	defer stop()
+
+	cleanCtx, cleanCancel := proc.CleanupContext(ctx, time.Hour)
+	defer cleanCancel()
+
+	// First signal cancels ctx, leaving cleanCtx active for teardown.
+	signals <- syscall.SIGINT
+	<-ctx.Done()
+	require.NoError(t, cleanCtx.Err())
+
+	// Second signal cancels cleanCtx immediately.
+	signals <- syscall.SIGTERM
+	<-restored
+	<-cleanCtx.Done()
+	assert.ErrorIs(t, cleanCtx.Err(), context.Canceled)
+
+	// Plain context without NotifyContext still returns a usable bounded cleanup context.
+	plainCtx, plainCancel := proc.CleanupContext(context.Background(), time.Minute)
+	defer plainCancel()
+	assert.NoError(t, plainCtx.Err())
+}
