@@ -11,6 +11,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/blackbirdworks/toolkit/internal/cli"
+	"github.com/blackbirdworks/toolkit/internal/golden"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
@@ -397,6 +399,49 @@ func TestGoldenCopy(t *testing.T) {
 				manifest, err := os.ReadFile(filepath.Join(dst, "copied/SOURCE.json"))
 				require.NoError(t, err)
 				assert.Equal(t, "old manifest\n", string(manifest))
+			})
+		}
+	})
+
+	t.Run("a temporary name never takes a destination or a file that is there", func(t *testing.T) {
+		t.Parallel()
+		src, _, _ := initCopySourceRepo(t)
+		first := golden.TempName("copied/z.yaml", 1) // the name the first temporary file would get
+
+		cases := []struct {
+			name     string
+			to       string // the destination of the second file
+			existing string // a file that no config names, left as it is
+		}{
+			{name: "the first temporary name is a destination", to: path.Base(first)},
+			{name: "the first temporary name is on disk", to: "bootstrap.yaml", existing: first},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				dst := t.TempDir()
+				cfgPath := writeCopyFile(t, dst, "copy.yaml", "repository: example/source\nsourceSubdir: suites\n"+
+					"targetDir: copied\nmanifest: copied/SOURCE.json\nfiles:\n  - from: z.yaml\n"+
+					"  - from: bootstrap.yaml\n    to: "+tc.to+"\n")
+				if tc.existing != "" {
+					writeCopyFile(t, dst, tc.existing, "kept\n")
+				}
+
+				code, _, stderr := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dst)
+				require.Equal(t, runtime.ExitOK, code, stderr)
+
+				for from, to := range map[string]string{"z.yaml": "z.yaml", "bootstrap.yaml": tc.to} {
+					want, err := os.ReadFile(filepath.Join(src, "suites", from))
+					require.NoError(t, err)
+					got, err := os.ReadFile(filepath.Join(dst, "copied", to))
+					require.NoError(t, err)
+					assert.Equal(t, string(want), string(got))
+				}
+				if tc.existing != "" {
+					got, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(tc.existing)))
+					require.NoError(t, err)
+					assert.Equal(t, "kept\n", string(got))
+				}
 			})
 		}
 	})

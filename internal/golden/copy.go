@@ -350,7 +350,11 @@ func writeCopy(
 	prepared []preparedFile,
 	manifest []byte,
 ) error {
-	txn := &copyTxn{root: dstRoot, rootAbs: rootAbs, evalRootAbs: evalRootAbs}
+	reserved := map[string]bool{foldCase(cfg.Manifest): true}
+	for _, f := range cfg.Files {
+		reserved[foldCase(path.Join(cfg.TargetDir, f.To))] = true
+	}
+	txn := &copyTxn{root: dstRoot, rootAbs: rootAbs, evalRootAbs: evalRootAbs, reserved: reserved}
 	defer txn.discard()
 	if err := stageCopy(ctx, txn, rep, cfg, prepared, manifest); err != nil {
 		return err
@@ -763,6 +767,7 @@ type copyTxn struct {
 	staged      []stagedFile
 	madeDirs    []string
 	seq         int
+	reserved    map[string]bool // every configured destination, folded by foldCase
 }
 
 type stagedFile struct {
@@ -797,9 +802,7 @@ func (t *copyTxn) stage(relPath string, data []byte, mode os.FileMode) error {
 		return fmt.Errorf("destination parent %s escapes root", parentRel)
 	}
 
-	t.seq++
-	tmpRel := path.Join(parentRel, fmt.Sprintf(".%s.tmp-%d-%d", path.Base(relPath), os.Getpid(), t.seq))
-	out, err := t.root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	out, tmpRel, err := t.createTemp(relPath, mode)
 	if err != nil {
 		return err
 	}
@@ -813,6 +816,27 @@ func (t *copyTxn) stage(relPath string, data []byte, mode os.FileMode) error {
 	}
 	// Chmod after create, so that the umask does not narrow the mode.
 	return os.Chmod(t.abs(tmpRel), mode)
+}
+
+// TempName returns the seq-th temporary name that this process tries for a file staged beside relPath.
+func TempName(relPath string, seq int) string {
+	return path.Join(path.Dir(relPath), fmt.Sprintf(".%s.tmp-%d-%d", path.Base(relPath), os.Getpid(), seq))
+}
+
+// createTemp creates a new temporary file beside relPath. It passes over each name that is a configured
+// destination or that exists on disk.
+func (t *copyTxn) createTemp(relPath string, mode os.FileMode) (*os.File, string, error) {
+	for {
+		t.seq++
+		tmpRel := TempName(relPath, t.seq)
+		if t.reserved[foldCase(tmpRel)] {
+			continue
+		}
+		out, err := t.root.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+		if !errors.Is(err, fs.ErrExist) {
+			return out, tmpRel, err
+		}
+	}
 }
 
 // rename moves one staged file over its destination.

@@ -109,7 +109,8 @@ func scanCodeLinesBytes(path string, src []byte) lineSet {
 		startLine := file.Line(pos)
 		lines.add(startLine)
 		if tok == token.STRING && strings.HasPrefix(lit, "`") {
-			for ln := startLine + 1; ln <= startLine+strings.Count(lit, "\n"); ln++ {
+			endLine := startLine + strings.Count(lit, "\n")
+			for ln := startLine + 1; ln <= endLine; ln++ {
 				lines.add(ln)
 			}
 		}

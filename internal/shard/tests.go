@@ -21,6 +21,9 @@ import (
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
+// maxConcurrentReads bounds the test files open at once, so that a low descriptor limit is not exhausted.
+const maxConcurrentReads = 8
+
 // TestsCmd discovers top-level Test* functions via Go AST and emits a round-robin -run regex.
 type TestsCmd struct {
 	Paths        []string `help:"Directories (optionally ending in /...) to scan for *_test.go files." name:"paths" required:""`
@@ -83,7 +86,7 @@ func (c *TestsCmd) Run(rt *runtime.Runtime) error {
 	}
 	_, _ = fmt.Fprintln(rt.Stdout, pattern)
 	if len(selected) == 0 {
-		gha.WarningAnnotation(rt.Stderr, fmt.Sprintf("shard %d of %d has no tests: it runs nothing", c.Index, c.Total))
+		gha.WarningAnnotation(rt.Stderr, fmt.Sprintf("shard %d of %d has no selected tests", c.Index, c.Total))
 	}
 	return gha.WriteOutputs(rt.OutputPath(), map[string]string{
 		"pattern": pattern,
@@ -132,7 +135,7 @@ func discoverTests(baseDir string, rawPaths []string, tagSet map[string]bool, ex
 			parseOne(i)
 		}
 	} else {
-		workers := min(len(files), max(1, goruntime.GOMAXPROCS(0)))
+		workers := min(len(files), maxConcurrentReads, max(1, goruntime.GOMAXPROCS(0)))
 		jobs := make(chan int, len(files))
 		var wg sync.WaitGroup
 		wg.Add(workers)

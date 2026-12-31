@@ -60,7 +60,7 @@ func runTree(t *testing.T, changes map[string]string) string {
 	return root
 }
 
-func golden(t *testing.T, root, sub string, extra ...string) (int, string, string) {
+func runGolden(t *testing.T, root, sub string, extra ...string) (int, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	args := append([]string{"golden", sub, "--config", filepath.Join(root, "golden.yaml"), "--root", root}, extra...)
@@ -194,7 +194,7 @@ func TestDrift(t *testing.T) {
 			t.Parallel()
 			root := runTree(t, tc.changes)
 
-			code, stdout, stderr := golden(t, root, "drift")
+			code, stdout, stderr := runGolden(t, root, "drift")
 
 			assert.Equal(t, tc.code, code, stdout+stderr)
 			for _, want := range tc.stdout {
@@ -210,7 +210,7 @@ func TestRefresh(t *testing.T) {
 	t.Parallel()
 	root := runTree(t, map[string]string{"data/rows.jsonl": "old\n"})
 
-	code, stdout, stderr := golden(t, root, "refresh")
+	code, stdout, stderr := runGolden(t, root, "refresh")
 
 	require.Equal(t, 0, code, stdout+stderr)
 	assert.Contains(t, stdout, "recorded data/rows.jsonl")
@@ -226,7 +226,7 @@ func TestDriftOnlyAndJSON(t *testing.T) {
 	t.Parallel()
 	root := runTree(t, map[string]string{"data/rows.jsonl": "old\n"})
 
-	code, stdout, stderr := golden(t, root, "drift", "--only", "rows", "--ref", "v2", "--json")
+	code, stdout, stderr := runGolden(t, root, "drift", "--only", "rows", "--ref", "v2", "--json")
 
 	require.Equal(t, 1, code, stderr)
 	var got struct {
@@ -241,7 +241,7 @@ func TestDriftOnlyAndJSON(t *testing.T) {
 	require.Len(t, got.Results, 2)
 	assert.Equal(t, "data/rows.jsonl", got.Results[0].Path)
 
-	code, _, stderr = golden(t, root, "drift", "--only", "nope")
+	code, _, stderr = runGolden(t, root, "drift", "--only", "nope")
 	assert.Equal(t, 2, code)
 	assert.Contains(t, stderr, "no command")
 }
