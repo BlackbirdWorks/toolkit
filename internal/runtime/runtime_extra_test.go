@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"testing"
 
@@ -77,7 +78,9 @@ func TestCopyFile(t *testing.T) {
 		assert.Equal(t, "hello", string(data))
 		info, err := os.Stat(dst)
 		require.NoError(t, err)
-		assert.NotZero(t, info.Mode()&0o111)
+		if goruntime.GOOS != "windows" {
+			assert.NotZero(t, info.Mode()&0o111)
+		}
 	})
 
 	t.Run("errors on missing source and blocked destination dir", func(t *testing.T) {

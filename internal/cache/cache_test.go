@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -158,6 +159,9 @@ func TestTrimCmd(t *testing.T) {
 			name: "if-low warns when still below min-free-gb after trim",
 			setup: func(t *testing.T) (string, string, string) {
 				t.Helper()
+				if goruntime.GOOS == "windows" {
+					t.Skip("freeDiskBytes is not implemented on Windows")
+				}
 				dir := t.TempDir()
 				f := filepath.Join(dir, "entry")
 				require.NoError(t, os.WriteFile(f, []byte("world"), 0o600))
