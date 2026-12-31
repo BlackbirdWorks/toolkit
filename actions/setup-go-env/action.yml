@@ -43,7 +43,7 @@ inputs:
     required: false
     default: "false"
   cache-mod:
-    description: '"true" restores ~/go/pkg/mod keyed on go.sum.'
+    description: '"true" restores (and saves unless cache-restore-only is "true") ~/go/pkg/mod keyed on go.sum, OS, and arch.'
     required: false
     default: "false"
   cache-bucket:
@@ -95,6 +95,7 @@ runs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         GITHUB_REF_NAME: ${{ github.ref_name }}
         RUNNER_OS: ${{ runner.os }}
+        RUNNER_ARCH: ${{ runner.arch }}
         CACHE_LINT: ${{ inputs.cache-lint }}
         CACHE_ENABLED: ${{ inputs.cache }}
       run: |
@@ -104,6 +105,14 @@ runs:
         [[ -n "$VARS" ]] && args+=(--vars "$VARS")
         "$TOOLKIT_BIN" "${args[@]}"
         if [[ "$CACHE_ENABLED" == "true" ]]; then
+          if ! grep -q '^gocache=.\+' "$GITHUB_OUTPUT"; then
+            echo "::error::cache=true requires gocache output from toolkit github setup-go-env (include GOCACHE in vars and use a toolkit version that emits gocache)" >&2
+            exit 1
+          fi
+          if [[ "$CACHE_LINT" == "true" ]] && ! grep -q '^golangci_lint_cache=.\+' "$GITHUB_OUTPUT"; then
+            echo "::error::cache-lint=true requires golangci_lint_cache output from toolkit github setup-go-env (include GOLANGCI_LINT_CACHE in vars)" >&2
+            exit 1
+          fi
           prefix="${CACHE_PREFIX:-$GITHUB_JOB}"
           prefix="${prefix//[^A-Za-z0-9._-]/_}"
           scope="${PR_NUMBER:-$GITHUB_REF_NAME}"
@@ -113,22 +122,29 @@ runs:
           else
             bucket="$(date -u +%Y%m%d)"
           fi
-          key="gocache-${prefix}-${RUNNER_OS}-${scope}-${bucket}"
+          key="go-build-${prefix}-${RUNNER_OS}-${RUNNER_ARCH}-${scope}-${bucket}"
           {
             echo "cache_key=${key}"
             echo "restore_keys<<EOF"
-            echo "gocache-${prefix}-${RUNNER_OS}-${scope}-"
-            echo "gocache-${prefix}-${RUNNER_OS}-"
+            echo "go-build-${prefix}-${RUNNER_OS}-${RUNNER_ARCH}-${scope}-"
+            echo "go-build-${prefix}-${RUNNER_OS}-${RUNNER_ARCH}-"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
         fi
 
-    - name: Restore Go modules cache
-      if: inputs.cache == 'true' && inputs.cache-mod == 'true'
+    - name: Restore Go modules cache (restore-only)
+      if: inputs.cache == 'true' && inputs.cache-mod == 'true' && inputs.cache-restore-only == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/go/pkg/mod
-        key: gomod-${{ runner.os }}-${{ hashFiles('go.sum') }}
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
+
+    - name: Go modules cache
+      if: inputs.cache == 'true' && inputs.cache-mod == 'true' && inputs.cache-restore-only != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/go/pkg/mod
+        key: gomod-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.sum') }}
 
     - name: Restore Go build cache (restore-only)
       if: inputs.cache == 'true' && inputs.cache-restore-only == 'true' && inputs.cache-lint != 'true'

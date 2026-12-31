@@ -51,8 +51,8 @@ To build from source instead of downloading a release binary, pass `version: sou
 | Linting | `lint changed\|modimpact` | Targeted linting for changed files and Go module impact detection |
 | Fuzzing | `fuzz list\|run\|corpus merge` | Discovers and runs Go/Rust fuzz targets with corpus minimization and merging |
 | PGO | `rust pgo ...`, `go pgo ...` | Profile-guided optimization workflows (`collect`, `changed`, `validate`, `check`, `overlap`, `bench`, `pr-body`, `open-pr`, `instrument`, `train`, `merge`, `ship`) |
-| Parser generation | `go antlr-gen` | Downloads SHA-256-verified ANTLR jar, runs pinned Docker image, strips dummy gotos, and formats Go output |
-| Driver checks | `driver-check` | Verifies `ofrep-providers` driver images concurrently against the HTTP/WebSocket contract and lockfiles |
+| Parser generation | `go antlr-gen` | Downloads SHA-256-verified ANTLR jar, runs pinned Docker image, and optionally strips dummy gotos (`--strip-file`) and formats Go output (`--format`) |
+| Driver checks | `driver-check` | Verifies `ofrep-providers` driver images concurrently against the HTTP/WebSocket contract (and lockfile SDK versions when `--lock` or `--root` is provided) |
 | Releases | `release plan\|preflight\|publish\|verify-files\|verify-images\|prune` | Semver/fixed-major planning, draft publishing, cosign & attestation verification, image tagging |
 | Checks | `check gosum\|changes\|dockerfiles\|action-pins\|sbom\|sarif-normalize` | Verifies `go.sum`, pinned SHAs, exact SPDX SBOMs, Dockerfiles, and SARIF output |
 | Docker & Cache | `docker pull\|platform-digest\|verify-image\|verify-archives`, `cache trim\|cleanup` | Container pulling, verification, and CI cache cleanup |

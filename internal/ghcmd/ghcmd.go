@@ -168,38 +168,38 @@ func (c *IssueSyncCmd) Run(rt *runtime.Runtime) error {
 			return nil
 		}
 		if body != "" {
-			if _, _, err := client.Issues.CreateComment(
+			if _, _, cErr := client.Issues.CreateComment(
 				rt.Ctx,
 				owner,
 				repo,
 				issueNum,
 				&github.IssueComment{Body: github.Ptr(body)},
-			); err != nil {
-				return err
+			); cErr != nil {
+				return cErr
 			}
 		}
-		if _, _, err := client.Issues.Edit(
+		if _, _, eErr := client.Issues.Edit(
 			rt.Ctx,
 			owner,
 			repo,
 			issueNum,
 			&github.IssueRequest{State: github.Ptr("closed")},
-		); err != nil {
-			return err
+		); eErr != nil {
+			return eErr
 		}
 		_, _ = fmt.Fprintf(rt.Stdout, "closed issue #%d\n", issueNum)
 		return nil
 	}
 
 	if issueNum != 0 {
-		if _, _, err := client.Issues.CreateComment(
+		if _, _, cErr := client.Issues.CreateComment(
 			rt.Ctx,
 			owner,
 			repo,
 			issueNum,
 			&github.IssueComment{Body: github.Ptr(body)},
-		); err != nil {
-			return err
+		); cErr != nil {
+			return cErr
 		}
 		_, _ = fmt.Fprintf(rt.Stdout, "commented on issue #%d\n", issueNum)
 		return nil
