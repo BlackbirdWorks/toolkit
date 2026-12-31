@@ -17,6 +17,7 @@ var (
 )
 
 func main() {
+	proc.SurviveBrokenPipe()
 	signals := make(chan os.Signal, 2)
 	stopSignals := []os.Signal{os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT}
 	// a hangup that was ignored at the start stays ignored, as under nohup
