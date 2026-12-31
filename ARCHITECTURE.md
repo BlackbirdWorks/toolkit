@@ -52,7 +52,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 
 | Group | Subcommands |
 |---|---|
-| `toolkit rust` | `pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure`, `fuzz list\|run\|corpus merge`, `coverage merge\|report\|test`, `export-binaries`, `import-binary` |
+| `toolkit rust` | `pgo instrument\|train\|merge\|profile\|build\|check\|ship\|adopt\|measure`, `fuzz list\|run\|corpus merge`, `coverage merge\|report\|test`, `export-binaries`, `import-binary`, `auditable` |
 | `toolkit go` | `pgo changed\|validate`, `lint changed\|modimpact`, `shard packages\|tests\|groups`, `coverage merge\|report\|check-head`, `fuzz list\|run`, `setup-env`, `cache-trim`, `check gosum\|sarif-normalize` |
 
 ## CLI Command Reference
@@ -64,6 +64,7 @@ Language-specific commands are grouped under `toolkit rust` (`internal/rust`) an
 | `toolkit coverage report` | Go & LCOV coverage report, Cobertura XML, Codecov sync, diff coverage, custom `--title`/`--header-file`, per-package/per-file thresholds (`--package-min` and `--file-min` gate line coverage; `--config` thresholds gate statement coverage for Go profiles and line coverage for LCOV), LCOV `--include`/`--show-excluded`/`--group-depth`/`--compare`/`--files-under` |
 | `toolkit coverage check-head` | `semaphore/ci.yml` PR merge-tree check |
 | `toolkit rust coverage test <job>` | `semaffore/.github/ci-scripts/coverage.sh` (one instrumented `cargo llvm-cov` job to one lcov file: the whole workspace, the test files gated by a cargo feature, or an external command under `cargo llvm-cov show-env`; `--config`, `--out`, `--json`) |
+| `toolkit rust auditable <command> [args...]` | `semaffore/.github/ci-scripts/auditable-cargo.sh` (`cargo auditable <command> [args...]`, for a release tool's build `tool`; also invoked via a `toolkit-cargo-auditable` symlink) |
 | `toolkit check secrets-selftest` | `semaffore/.github/ci-scripts/secrets-selftest.sh` (plants the shapes of `--config`, requires a gitleaks finding for each and for every rule matching `requireRules`, and none in the `clean` files; `--json`) |
 | `toolkit shard packages` | `gopherstack/ci.yml` unit chunking, `gopherstack/scripts/lint-shard.sh` |
 | `toolkit shard tests` | `gopherstack/ci.yml` integration/terraform test chunking (emits `^$` and `count=0` for empty shards) |
@@ -255,6 +256,36 @@ toolkit rust import-binary --from "$PREBUILT" --name app --target-dir target -- 
 ln -s "$(command -v toolkit)" /usr/local/bin/toolkit-import-binary
 TOOLKIT_PREBUILT="$PREBUILT" TOOLKIT_BINARY_NAME=app goreleaser release --clean
 ```
+
+### GoReleaser Builds through cargo-auditable
+
+GoReleaser's Rust builder runs `<tool> <command> --target=<triple> <flags...>`. `cargo auditable` needs its own name before the build subcommand, and `tool: cargo` with `command: auditable` puts `--target` in front of the subcommand, which cargo rejects. `tool` is one executable (no arguments), and `tool: toolkit` with `command: rust` fails the same way (`toolkit rust --target=... auditable`). Use a link to toolkit named `toolkit-cargo-auditable`:
+
+```yaml
+builds:
+  - builder: rust
+    tool: toolkit-cargo-auditable
+    command: zigbuild   # or build
+    flags: [--release, --locked, -p=app]
+```
+
+```bash
+mkdir -p target/tools
+ln -sfn "$(realpath "$(command -v toolkit)")" target/tools/toolkit-cargo-auditable
+PATH="$PWD/target/tools:$PATH" goreleaser build --snapshot --clean
+```
+
+The link runs `toolkit rust auditable`, which executes `cargo auditable` followed by every argument as received:
+
+| GoReleaser or caller passes | cargo receives |
+|---|---|
+| `zigbuild --target=<triple> --release` | `auditable zigbuild --target=<triple> --release` |
+| `build --target <triple> -p name` | `auditable build --target <triple> -p name` |
+| `build --release` | `auditable build --release` |
+| `build --features x -- <args>` | `auditable build --features x -- <args>` |
+| nothing, or a first argument that is empty or starts with `-` or `+` | not run; exit 2 |
+
+The cargo run is `$CARGO` when set, else `cargo` from `PATH`; `cargo-auditable` must be installed. Standard input, output, error and the exit status are cargo's (128 plus the signal number for a killed cargo).
 
 ### Coverage Report (Go or LCOV)
 

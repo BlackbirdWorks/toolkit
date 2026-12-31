@@ -44,6 +44,7 @@ To build from source instead of downloading a release binary, pass `version: sou
 | Group | Commands | What it does |
 | --- | --- | --- |
 | CI & Gates | `ci-ok`, `retry`, `step soft\|report` | Job gate checks, retries, soft-fail steps, and structured summaries |
+| Rust release builds | `rust auditable` | Drop-in for GoReleaser's build `tool` that builds through `cargo auditable` |
 | CI tests | `rust coverage test`, `check secrets-selftest` | Runs instrumented cargo test jobs to lcov; proves a gitleaks config finds planted secret shapes |
 | Coverage | `coverage merge\|report\|check-head` | Merges Go and LCOV profiles, emits Cobertura XML, checks thresholds and diff coverage |
 | Sharding | `shard packages\|tests\|groups` | Deterministic round-robin or LOC-balanced sharding for Go packages and tests |

@@ -221,12 +221,14 @@ func ResolveArgv0(argv0 string, args []string) []string {
 	if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
 		base = base[idx+1:]
 	}
-	base = strings.TrimSuffix(base, ".exe")
-	if base == "toolkit-import-binary" {
-		out := make([]string, 0, len(args)+3)
-		out = append(out, "release", "import-binary", "--")
-		out = append(out, args...)
-		return out
+	var prefix []string
+	switch strings.TrimSuffix(base, ".exe") {
+	case "toolkit-import-binary":
+		prefix = []string{"release", "import-binary", "--"}
+	case "toolkit-cargo-auditable":
+		prefix = []string{"rust", "auditable", "--"}
+	default:
+		return args
 	}
-	return args
+	return append(prefix, args...)
 }
