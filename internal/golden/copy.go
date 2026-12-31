@@ -116,8 +116,6 @@ type copyReport struct {
 	Failed     int               `json:"failed"`
 	// note is added to the error of a run that stopped part way.
 	note string
-	// replaced is set when every destination file and the manifest have been renamed into place.
-	replaced bool
 }
 
 type preparedFile struct {
@@ -332,8 +330,8 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 		return finishCopyReport(rt, c.JSON, rep)
 	}
 
-	// Nothing is printed until this returns, so that a slow or broken output cannot hold up or stop
-	// the renames.
+	// Nothing is printed until this returns: a write to a closed stdout or stderr kills the process,
+	// which must not happen while files are staged or partly renamed.
 	if err := writeCopy(rt.Ctx, dstRoot, rootAbs, evalRootAbs, &rep, cfg, prepared, manifestBytes); err != nil {
 		return &runtime.ExitError{Code: runtime.ExitFailure, Err: err}
 	}
@@ -379,7 +377,6 @@ func writeCopy(
 			rep.add("copied", prepared[i].to, prepared[i].digest)
 		}
 	}
-	rep.replaced = rep.Failed == 0
 	return nil
 }
 
@@ -451,9 +448,6 @@ func finishCopyReport(rt *runtime.Runtime, asJSON bool, rep copyReport) error {
 		return &runtime.ExitError{Code: runtime.ExitFailure, Err: errors.New(msg)}
 	}
 	if writeErr != nil {
-		if rep.replaced {
-			return fmt.Errorf("files were replaced, but write report: %w", writeErr)
-		}
 		return fmt.Errorf("write report: %w", writeErr)
 	}
 	return nil

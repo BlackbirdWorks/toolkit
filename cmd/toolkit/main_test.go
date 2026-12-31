@@ -4,16 +4,12 @@ package main_test
 
 import (
 	"bufio"
-	"context"
-	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -21,8 +17,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/blackbirdworks/toolkit/internal/cli"
-	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/testhelpers"
 )
 
@@ -240,71 +234,8 @@ func TestHelp(t *testing.T) {
 	}
 }
 
-// closedPipe returns the write end of a pipe that nobody reads, as stdout of `toolkit ... | true`.
-func closedPipe(t *testing.T) *os.File {
-	t.Helper()
-	read, write, err := os.Pipe()
-	require.NoError(t, err)
-	require.NoError(t, read.Close())
-	t.Cleanup(func() { _ = write.Close() })
-	return write
-}
-
-// TestBrokenPipeOfCommand checks that a command which toolkit starts still dies from SIGPIPE.
-func TestBrokenPipeOfCommand(t *testing.T) {
-	t.Parallel()
-
-	tool := buildTool(t)
-	cmd := exec.Command(tool, "retry", "--attempts", "1", "--", "bash", "-c", `kill -PIPE $$; echo survived`)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
-	out, err := cmd.Output()
-	require.Error(t, err)
-	assert.NotContains(t, string(out), "survived")
-}
-
-// renameBlocker runs blocked once the manifest is staged, at the last check before the first rename.
-type renameBlocker struct {
-	context.Context
-
-	pattern string
-	blocked func() error
-}
-
-func (c renameBlocker) Err() error {
-	if found, err := filepath.Glob(c.pattern); err != nil || len(found) == 0 {
-		return err
-	}
-	return c.blocked()
-}
-
-// failRenameEnv names the destination whose rename TestMain's child process makes fail.
-const failRenameEnv = "TOOLKIT_TEST_FAIL_RENAME"
-
-// TestMain also serves as a toolkit whose rename of one destination fails, which the built binary cannot
-// be made to do. It is set up as main is, and writes to its own stdout and stderr.
-func TestMain(m *testing.M) {
-	blocked, ok := os.LookupEnv(failRenameEnv)
-	if !ok {
-		os.Exit(m.Run())
-	}
-	proc.SurviveBrokenPipe()
-	var once sync.Once
-	ctx := renameBlocker{
-		Context: context.Background(),
-		pattern: filepath.Join(filepath.Dir(blocked), ".SOURCE.json.tmp-*"),
-		blocked: func() (err error) {
-			// a folder that is not empty cannot be renamed over
-			once.Do(func() {
-				err = errors.Join(os.Remove(blocked), os.MkdirAll(filepath.Join(blocked, "keep"), 0o750))
-			})
-			return err
-		},
-	}
-	os.Exit(cli.Main(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.LookupEnv, cli.BuildInfo{}))
-}
-
-// TestGoldenCopyClosedStdout runs `golden copy | true`: the report cannot be written, and stderr and the
-// exit code must still tell what happened to the files.
+// TestGoldenCopyClosedStdout runs `golden copy | true`: the write to the closed pipe kills the process,
+// so it must come only after every file is in place.
 func TestGoldenCopyClosedStdout(t *testing.T) {
 	t.Parallel()
 
@@ -327,22 +258,9 @@ func TestGoldenCopyClosedStdout(t *testing.T) {
 	tests := []struct {
 		name  string
 		extra []string
-		// blocked is the file whose rename fails.
-		blocked string
-		stderr  string
-		updated []string
 	}{
-		{
-			name: "text", stderr: "toolkit: files were replaced, but write report: ", updated: names,
-		},
-		{
-			name: "json", extra: []string{"--json"},
-			stderr: "toolkit: files were replaced, but write report: ", updated: names,
-		},
-		{
-			name: "failed rename", blocked: "b", updated: []string{"a"},
-			stderr: "toolkit: 1 golden copy check(s) failed: 1 of 3 files replaced, manifest not updated\n",
-		},
+		{name: "text"},
+		{name: "json", extra: []string{"--json"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -356,95 +274,27 @@ func TestGoldenCopyClosedStdout(t *testing.T) {
 			require.NoError(t, os.WriteFile(cfg, []byte("repository: example/source\ntargetDir: out\n"+
 				"manifest: out/SOURCE.json\nfiles:\n  - from: a\n  - from: b\n  - from: c\n"), 0o600))
 
+			read, write, pipeErr := os.Pipe()
+			require.NoError(t, pipeErr)
+			require.NoError(t, read.Close())
+			defer write.Close()
 			argv := append([]string{"golden", "copy", "--config", cfg, "--source", src, "--root", dst}, tc.extra...)
 			cmd := exec.Command(tool, argv...)
+			cmd.Stdout = write
 			cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
-			if tc.blocked != "" {
-				cmd = exec.Command(os.Args[0], argv...)
-				cmd.Env = []string{
-					"PATH=" + os.Getenv("PATH"), failRenameEnv + "=" + filepath.Join(dst, "out", tc.blocked),
-				}
-			}
-			var stderr strings.Builder
-			cmd.Stdout, cmd.Stderr = closedPipe(t), &stderr
-			var exit *exec.ExitError
-			require.ErrorAs(t, cmd.Run(), &exit)
-			assert.Equal(t, 1, exit.ExitCode(), "%s", exit)
-			assert.Contains(t, stderr.String(), tc.stderr)
+			require.Error(t, cmd.Run())
 
 			for _, name := range names {
-				if name == tc.blocked {
-					assert.DirExists(t, filepath.Join(dst, "out", name))
-					continue
-				}
-				want := "old\n"
-				if slices.Contains(tc.updated, name) {
-					want = "new " + name + "\n"
-				}
 				got, err := os.ReadFile(filepath.Join(dst, "out", name))
 				require.NoError(t, err)
-				assert.Equal(t, want, string(got))
+				assert.Equal(t, "new "+name+"\n", string(got))
 			}
 			manifest, err := os.ReadFile(filepath.Join(dst, "out", "SOURCE.json"))
 			require.NoError(t, err)
-			assert.Equal(t, tc.blocked == "", strings.Contains(string(manifest), "example/source"))
+			assert.Contains(t, string(manifest), "example/source")
 			staged, err := filepath.Glob(filepath.Join(dst, "out", ".*.tmp-*"))
 			require.NoError(t, err)
 			assert.Empty(t, staged)
-		})
-	}
-}
-
-// TestGoldenRunClosedStdout runs `golden drift | true` and `golden refresh | true`: the placed copy and
-// the work folder must be gone although the first result line cannot be written.
-func TestGoldenRunClosedStdout(t *testing.T) {
-	t.Parallel()
-
-	tool := buildTool(t)
-	tests := []struct {
-		name    string
-		sub     string
-		fixture string
-		stderr  string
-	}{
-		{name: "drift", sub: "drift", fixture: "old\n", stderr: "toolkit: write result: "},
-		{
-			name: "refresh", sub: "refresh", fixture: "new\n",
-			stderr: "toolkit: fixtures written before the run stopped: 1: write result: ",
-		},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			root, temp := t.TempDir(), t.TempDir()
-			for name, content := range map[string]string{
-				"golden.yaml": "manifest: manifest.yaml\ncommands:\n  - name: rows\n" +
-					"    copy: [{from: input, to: placed/rows}]\n" +
-					"    steps: [{run: [cp, placed/rows/rows, \"{out}/rows\"]}]\n" +
-					"    outputs: [{path: data/rows}]\n",
-				"input/rows": "new\n",
-				"data/rows":  "old\n",
-			} {
-				require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o750))
-				require.NoError(t, os.WriteFile(filepath.Join(root, name), []byte(content), 0o600))
-			}
-
-			cmd := exec.Command(tool, "golden", tc.sub, "--config", filepath.Join(root, "golden.yaml"), "--root", root)
-			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + temp}
-			var stderr strings.Builder
-			cmd.Stdout, cmd.Stderr = closedPipe(t), &stderr
-			var exit *exec.ExitError
-			require.ErrorAs(t, cmd.Run(), &exit)
-
-			assert.Equal(t, 1, exit.ExitCode(), "%s", exit)
-			assert.Contains(t, stderr.String(), tc.stderr)
-			assert.NoDirExists(t, filepath.Join(root, "placed", "rows"))
-			left, err := os.ReadDir(temp)
-			require.NoError(t, err)
-			assert.Empty(t, left, "the work folder is left behind")
-			got, err := os.ReadFile(filepath.Join(root, "data", "rows"))
-			require.NoError(t, err)
-			assert.Equal(t, tc.fixture, string(got))
 		})
 	}
 }

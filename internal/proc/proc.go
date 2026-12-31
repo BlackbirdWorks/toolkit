@@ -18,7 +18,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"sync"
 	"syscall"
 	"time"
@@ -45,14 +44,6 @@ func fromTerminal(ctx context.Context) bool {
 		return false
 	}
 	return s.sig == os.Interrupt || s.sig == syscall.SIGQUIT || s.sig == syscall.SIGHUP
-}
-
-// SurviveBrokenPipe keeps the process alive when stdout or stderr is a pipe that nobody reads: the write
-// returns an error instead of SIGPIPE killing the process, so that the command can clean up, report the
-// failure and exit. The signal is caught, not ignored: commands that toolkit starts keep the default.
-// Windows never sends it.
-func SurviveBrokenPipe() {
-	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
 }
 
 // NotifyContext returns a context cancelled by the first signal on signals. A second signal stops every
