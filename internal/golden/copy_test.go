@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -82,8 +83,43 @@ func initCopySourceRepo(t *testing.T) (string, string, string) {
 	return src, commit, rawToken
 }
 
+// writerFunc is a stdout that runs a check on each write.
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
 func TestGoldenCopy(t *testing.T) {
 	t.Parallel()
+
+	t.Run("nothing is printed before every file is in place, and a failed print is an error", func(t *testing.T) {
+		t.Parallel()
+		src, commit, _ := initCopySourceRepo(t)
+		dst := t.TempDir()
+		cfgPath := writeCopyFile(t, dst, "copy.yaml", "repository: example/source\nsourceSubdir: suites\n"+
+			"targetDir: copied\nmanifest: copied/SOURCE.json\nfiles:\n  - from: z.yaml\n  - from: bootstrap.yaml\n")
+
+		writes := 0
+		stdout := writerFunc(func([]byte) (int, error) {
+			writes++
+			staged, err := filepath.Glob(filepath.Join(dst, "copied", ".*.tmp-*"))
+			assert.NoError(t, err)
+			assert.Empty(t, staged)
+			assert.FileExists(t, filepath.Join(dst, "copied/bootstrap.yaml"))
+			manifest, err := os.ReadFile(filepath.Join(dst, "copied/SOURCE.json"))
+			assert.NoError(t, err)
+			assert.Contains(t, string(manifest), commit)
+			return 0, io.ErrClosedPipe
+		})
+		var stderr bytes.Buffer
+		code := cli.Main(t.Context(),
+			[]string{"golden", "copy", "--config", cfgPath, "--source", src, "--root", dst},
+			strings.NewReader(""), stdout, &stderr,
+			func(string) (string, bool) { return "", false }, cli.BuildInfo{Version: "test"})
+
+		assert.Equal(t, runtime.ExitFailure, code)
+		assert.Positive(t, writes)
+		assert.Contains(t, stderr.String(), "write report: io: read/write on closed pipe")
+	})
 
 	t.Run(
 		"copies in config order, applies replacements, writes 0644 files, and verifies check mode",

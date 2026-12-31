@@ -280,7 +280,7 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 	if hasSourceErr && !c.Check {
 		for _, p := range prepared {
 			if p.err != "" {
-				rep.add(rt, c.JSON, stateFail, p.to, p.err)
+				rep.add(stateFail, p.to, p.err)
 			} else {
 				rep.Files = append(rep.Files, fileHashEntry{Key: p.to, Hash: p.digest})
 			}
@@ -318,23 +318,42 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 			outcomes[i] = checkFileInRoot(dstRoot, dstRel, p.data)
 		})
 		for i, o := range outcomes {
-			rep.add(rt, c.JSON, o.state, prepared[i].to, o.detail)
+			rep.add(o.state, prepared[i].to, o.detail)
 		}
 		if !hasSourceErr {
 			mo := checkFileInRoot(dstRoot, cfg.Manifest, manifestBytes)
-			rep.add(rt, c.JSON, mo.state, cfg.Manifest, mo.detail)
+			rep.add(mo.state, cfg.Manifest, mo.detail)
 		}
 		return finishCopyReport(rt, c.JSON, rep)
 	}
 
-	// Phase 2: stage every file, then rename them all.
-	txn := &copyTxn{root: dstRoot, rootAbs: rootAbs, evalRootAbs: evalRootAbs}
-	defer txn.discard()
-	if err := stageCopy(rt, c.JSON, txn, &rep, cfg, prepared, manifestBytes); err != nil {
+	// Nothing is printed until this returns: a write to a closed stdout or stderr kills the process,
+	// which must not happen while files are staged or partly renamed.
+	if err := writeCopy(rt.Ctx, dstRoot, rootAbs, evalRootAbs, &rep, cfg, prepared, manifestBytes); err != nil {
 		return &runtime.ExitError{Code: runtime.ExitFailure, Err: err}
 	}
+	return finishCopyReport(rt, c.JSON, rep)
+}
+
+// writeCopy stages every file and then renames them all, and records the outcomes in rep. No temporary
+// file is left when it returns. It returns an error when the command is cancelled before the first
+// rename; once the renames have started they are not interrupted.
+func writeCopy(
+	ctx context.Context,
+	dstRoot *os.Root,
+	rootAbs, evalRootAbs string,
+	rep *copyReport,
+	cfg copyConfig,
+	prepared []preparedFile,
+	manifest []byte,
+) error {
+	txn := &copyTxn{root: dstRoot, rootAbs: rootAbs, evalRootAbs: evalRootAbs}
+	defer txn.discard()
+	if err := stageCopy(ctx, txn, rep, cfg, prepared, manifest); err != nil {
+		return err
+	}
 	if rep.Failed > 0 {
-		return finishCopyReport(rt, c.JSON, rep)
+		return nil
 	}
 
 	// The last staged file is the manifest, so it names the commit only once every file is in place.
@@ -345,24 +364,22 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 			if !isManifest {
 				name = prepared[i].to
 			}
-			rep.add(rt, c.JSON, stateFail, name, fmt.Sprintf("write: %v", rErr))
+			rep.add(stateFail, name, fmt.Sprintf("write: %v", rErr))
 			break
 		}
 		if isManifest {
-			rep.add(rt, c.JSON, "manifest", cfg.Manifest, commit)
+			rep.add("manifest", cfg.Manifest, rep.Commit)
 		} else {
-			rep.add(rt, c.JSON, "copied", prepared[i].to, prepared[i].digest)
+			rep.add("copied", prepared[i].to, prepared[i].digest)
 		}
 	}
-
-	return finishCopyReport(rt, c.JSON, rep)
+	return nil
 }
 
 // stageCopy writes every destination file and then the manifest to temporary files, and reports each
 // one that cannot be written. It returns an error when the command is cancelled.
 func stageCopy(
-	rt *runtime.Runtime,
-	asJSON bool,
+	ctx context.Context,
 	txn *copyTxn,
 	rep *copyReport,
 	cfg copyConfig,
@@ -370,7 +387,7 @@ func stageCopy(
 	manifest []byte,
 ) error {
 	cancelled := func() error {
-		if err := rt.Ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("golden copy cancelled, nothing was written: %w", err)
 		}
 		return nil
@@ -381,11 +398,11 @@ func stageCopy(
 		}
 		dstRel := path.Clean(path.Join(cfg.TargetDir, p.to))
 		if err := txn.stage(dstRel, p.data, p.mode); err != nil {
-			rep.add(rt, asJSON, stateFail, p.to, fmt.Sprintf("write: %v", err))
+			rep.add(stateFail, p.to, fmt.Sprintf("write: %v", err))
 		}
 	}
 	if err := txn.stage(cfg.Manifest, manifest, modeRegular); err != nil {
-		rep.add(rt, asJSON, stateFail, cfg.Manifest, fmt.Sprintf("write: %v", err))
+		rep.add(stateFail, cfg.Manifest, fmt.Sprintf("write: %v", err))
 	}
 	// Nothing is renamed yet, and the renames are not interrupted.
 	return cancelled()
@@ -418,35 +435,42 @@ func runIndexed(n int, fn func(i int)) {
 }
 
 func finishCopyReport(rt *runtime.Runtime, asJSON bool, rep copyReport) error {
-	if asJSON {
-		enc := json.NewEncoder(rt.Stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(rep); err != nil {
-			return fmt.Errorf("write report: %w", err)
-		}
-	}
+	writeErr := writeCopyReport(rt.Stdout, asJSON, rep)
 	if rep.Failed > 0 {
 		return &runtime.ExitError{
 			Code: runtime.ExitFailure,
 			Err:  fmt.Errorf("%d golden copy check(s) failed", rep.Failed),
 		}
 	}
+	if writeErr != nil {
+		return fmt.Errorf("write report: %w", writeErr)
+	}
 	return nil
 }
 
-func (r *copyReport) add(rt *runtime.Runtime, asJSON bool, state, filePath, detail string) {
+func writeCopyReport(w io.Writer, asJSON bool, rep copyReport) error {
+	if asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(rep)
+	}
+	for _, r := range rep.Results {
+		line := r.State + " " + r.Path
+		if r.Detail != "" {
+			line += " (" + r.Detail + ")"
+		}
+		if _, err := fmt.Fprintln(w, line); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *copyReport) add(state, filePath, detail string) {
 	r.Results = append(r.Results, copyResult{State: state, Path: filePath, Detail: detail})
 	if state == stateFail {
 		r.Failed++
 	}
-	if asJSON {
-		return
-	}
-	if detail != "" {
-		_, _ = fmt.Fprintf(rt.Stdout, "%s %s (%s)\n", state, filePath, detail)
-		return
-	}
-	_, _ = fmt.Fprintf(rt.Stdout, "%s %s\n", state, filePath)
 }
 
 func loadCopyConfig(cfgPath string) (copyConfig, error) {

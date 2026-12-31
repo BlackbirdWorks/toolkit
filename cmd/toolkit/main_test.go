@@ -234,6 +234,71 @@ func TestHelp(t *testing.T) {
 	}
 }
 
+// TestGoldenCopyClosedStdout runs `golden copy | true`: the write to the closed pipe kills the process,
+// so it must come only after every file is in place.
+func TestGoldenCopyClosedStdout(t *testing.T) {
+	t.Parallel()
+
+	tool := buildTool(t)
+	src := t.TempDir()
+	names := []string{"a", "b", "c"}
+	for _, name := range names {
+		require.NoError(t, os.WriteFile(filepath.Join(src, name), []byte("new "+name+"\n"), 0o600))
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"add", "."},
+		{"-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false",
+			"commit", "-q", "-m", "init"},
+	} {
+		out, err := exec.Command("git", append([]string{"-C", src}, args...)...).CombinedOutput()
+		require.NoError(t, err, string(out))
+	}
+
+	tests := []struct {
+		name  string
+		extra []string
+	}{
+		{name: "text"},
+		{name: "json", extra: []string{"--json"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dst := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(dst, "out"), 0o750))
+			for _, name := range append([]string{"SOURCE.json"}, names...) {
+				require.NoError(t, os.WriteFile(filepath.Join(dst, "out", name), []byte("old\n"), 0o600))
+			}
+			cfg := filepath.Join(dst, "copy.yaml")
+			require.NoError(t, os.WriteFile(cfg, []byte("repository: example/source\ntargetDir: out\n"+
+				"manifest: out/SOURCE.json\nfiles:\n  - from: a\n  - from: b\n  - from: c\n"), 0o600))
+
+			read, write, err := os.Pipe()
+			require.NoError(t, err)
+			require.NoError(t, read.Close())
+			defer write.Close()
+			argv := append([]string{"golden", "copy", "--config", cfg, "--source", src, "--root", dst}, tc.extra...)
+			cmd := exec.Command(tool, argv...)
+			cmd.Stdout = write
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+			require.Error(t, cmd.Run())
+
+			for _, name := range names {
+				got, err := os.ReadFile(filepath.Join(dst, "out", name))
+				require.NoError(t, err)
+				assert.Equal(t, "new "+name+"\n", string(got))
+			}
+			manifest, err := os.ReadFile(filepath.Join(dst, "out", "SOURCE.json"))
+			require.NoError(t, err)
+			assert.Contains(t, string(manifest), "example/source")
+			staged, err := filepath.Glob(filepath.Join(dst, "out", ".*.tmp-*"))
+			require.NoError(t, err)
+			assert.Empty(t, staged)
+		})
+	}
+}
+
 func readUntil(t *testing.T, r *bufio.Reader, want string) string {
 	t.Helper()
 	var all string
