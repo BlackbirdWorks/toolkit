@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
+	"sync"
 
 	"go.yaml.in/yaml/v3"
 
@@ -87,13 +89,101 @@ func (c *CollectCmd) Run(rt *runtime.Runtime) error {
 		pkg = "."
 	}
 
-	mergedInputs := make([]string, 0, len(cfg.Groups))
+	type groupJob struct {
+		name         string
+		rawPath      string
+		filteredPath string
+		focus        string
+		ignore       string
+		hide         string
+	}
+	jobs := make([]groupJob, 0, len(cfg.Groups))
 	for _, g := range cfg.Groups {
-		filtered, gErr := runCollectGroup(rt, goBin, c.Dir, absDir, pkg, timeout, cfg, g)
+		rawPath, filteredPath, gErr := runCollectGroupTest(rt, goBin, c.Dir, absDir, pkg, timeout, cfg, g)
 		if gErr != nil {
 			return gErr
 		}
-		mergedInputs = append(mergedInputs, filtered)
+		jobs = append(jobs, groupJob{
+			name:         g.Name,
+			rawPath:      rawPath,
+			filteredPath: filteredPath,
+			focus:        firstNonEmpty(g.Focus, cfg.Focus),
+			ignore:       firstNonEmpty(g.Ignore, cfg.Ignore),
+			hide:         firstNonEmpty(g.Hide, cfg.Hide),
+		})
+	}
+
+	type filterResult struct {
+		rawTotal string
+		relTotal string
+		err      error
+	}
+	results := make([]filterResult, len(jobs))
+	filterOne := func(i int) {
+		j := jobs[i]
+		pprofArgs := []string{"tool", "pprof", "-proto"}
+		if j.focus != "" {
+			pprofArgs = append(pprofArgs, "-focus="+j.focus)
+		}
+		if j.ignore != "" {
+			pprofArgs = append(pprofArgs, "-ignore="+j.ignore)
+		}
+		if j.hide != "" {
+			pprofArgs = append(pprofArgs, "-hide="+j.hide)
+		}
+		pprofArgs = append(pprofArgs, "-output", j.filteredPath, j.rawPath)
+		if out, fErr := proc.Command(rt.Ctx, goBin, pprofArgs...).CombinedOutput(); fErr != nil {
+			results[i] = filterResult{
+				err: fmt.Errorf("filter profile group %s: %w: %s", j.name, fErr, strings.TrimSpace(string(out))),
+			}
+			return
+		}
+		var rawTotal, relTotal string
+		var swg sync.WaitGroup
+		swg.Add(2)
+		go func() {
+			defer swg.Done()
+			rawTotal = profileTotalSamples(rt.Ctx, goBin, j.rawPath)
+		}()
+		go func() {
+			defer swg.Done()
+			relTotal = profileTotalSamples(rt.Ctx, goBin, j.filteredPath)
+		}()
+		swg.Wait()
+		results[i] = filterResult{rawTotal: rawTotal, relTotal: relTotal}
+	}
+	if len(jobs) <= 1 {
+		for i := range jobs {
+			filterOne(i)
+		}
+	} else {
+		workers := min(len(jobs), max(1, goruntime.GOMAXPROCS(0)))
+		ch := make(chan int, len(jobs))
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for i := range ch {
+					filterOne(i)
+				}
+			}()
+		}
+		for i := range jobs {
+			ch <- i
+		}
+		close(ch)
+		wg.Wait()
+	}
+
+	mergedInputs := make([]string, 0, len(jobs))
+	for i, j := range jobs {
+		if results[i].err != nil {
+			return results[i].err
+		}
+		_, _ = fmt.Fprintf(rt.Stdout, "group %s: %s in the process, %s filtered\n",
+			j.name, results[i].rawTotal, results[i].relTotal)
+		mergedInputs = append(mergedInputs, j.filteredPath)
 	}
 
 	mergeArgs := append([]string{"tool", "pprof", "-proto", "-output", absOut}, mergedInputs...)
@@ -106,23 +196,28 @@ func (c *CollectCmd) Run(rt *runtime.Runtime) error {
 	}
 	topOut, err := proc.Command(rt.Ctx, goBin, "tool", "pprof", "-top",
 		fmt.Sprintf("-nodecount=%d", topN), absOut).Output()
-	if err == nil {
-		_, _ = rt.Stdout.Write(topOut)
+	if err != nil {
+		return fmt.Errorf("report top nodes of %s: %w", absOut, err)
 	}
-	return nil
+	_, err = rt.Stdout.Write(topOut)
+	return err
 }
 
-func runCollectGroup(
+func runCollectGroupTest(
 	rt *runtime.Runtime,
 	goBin, workDir, absDir, pkg, timeout string,
 	cfg CollectConfig,
 	g CollectGroup,
-) (string, error) {
+) (string, string, error) {
 	_, _ = fmt.Fprintf(rt.Stdout, "== profile group %s: %s\n", g.Name, g.Pattern)
 	rawPath := filepath.Join(absDir, g.Name+".pprof")
 	selfPath := filepath.Join(absDir, g.Name+".pb.gz")
 	binPath := filepath.Join(absDir, g.Name+".test")
 	filteredPath := filepath.Join(absDir, g.Name+".relay.pb.gz")
+
+	_ = os.Remove(rawPath)
+	_ = os.Remove(selfPath)
+	_ = os.Remove(filteredPath)
 
 	args := []string{"test"}
 	if g.Tags != "" {
@@ -139,49 +234,47 @@ func runCollectGroup(
 	cmd.Stdout = rt.Stdout
 	cmd.Stderr = rt.Stderr
 	env := os.Environ()
-	env = append(env, cfg.DefaultEnv...)
-	env = append(env, g.Env...)
+	existing := make(map[string]struct{}, len(env))
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok {
+			existing[k] = struct{}{}
+		}
+	}
+	merged := make(map[string]string)
+	for _, src := range [][]string{cfg.DefaultEnv, g.Env} {
+		for _, kv := range src {
+			if k, v, ok := strings.Cut(kv, "="); ok {
+				if _, preset := existing[k]; !preset {
+					merged[k] = v
+				}
+			}
+		}
+	}
+	for k, v := range merged {
+		env = append(env, k+"="+v)
+	}
 	if cfg.ProfileEnv != "" && g.SelfProfile {
 		env = append(env, cfg.ProfileEnv+"="+selfPath)
 	}
 	cmd.Env = env
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("profile group %s failed: %w", g.Name, err)
+		return "", "", fmt.Errorf("profile group %s failed: %w", g.Name, err)
 	}
 
 	if g.SelfProfile {
-		if info, err := os.Stat(selfPath); err == nil && info.Size() > 0 {
-			if err := os.Rename(selfPath, rawPath); err != nil {
-				return "", err
-			}
+		info, sErr := os.Stat(selfPath)
+		if sErr != nil || info.Size() == 0 {
+			return "", "", fmt.Errorf("group %s wrote no self profile at %s", g.Name, selfPath)
+		}
+		if rErr := os.Rename(selfPath, rawPath); rErr != nil {
+			return "", "", rErr
 		}
 	}
 	info, err := os.Stat(rawPath)
 	if err != nil || info.Size() == 0 {
-		return "", fmt.Errorf("group %s wrote no CPU profile at %s", g.Name, rawPath)
+		return "", "", fmt.Errorf("group %s wrote no CPU profile at %s", g.Name, rawPath)
 	}
-
-	pprofArgs := []string{"tool", "pprof", "-proto"}
-	focus := firstNonEmpty(g.Focus, cfg.Focus)
-	ignore := firstNonEmpty(g.Ignore, cfg.Ignore)
-	hide := firstNonEmpty(g.Hide, cfg.Hide)
-	if focus != "" {
-		pprofArgs = append(pprofArgs, "-focus="+focus)
-	}
-	if ignore != "" {
-		pprofArgs = append(pprofArgs, "-ignore="+ignore)
-	}
-	if hide != "" {
-		pprofArgs = append(pprofArgs, "-hide="+hide)
-	}
-	pprofArgs = append(pprofArgs, "-output", filteredPath, rawPath)
-	if out, err := proc.Command(rt.Ctx, goBin, pprofArgs...).CombinedOutput(); err != nil {
-		return "", fmt.Errorf("filter profile group %s: %w: %s", g.Name, err, strings.TrimSpace(string(out)))
-	}
-	rawTotal := profileTotalSamples(rt.Ctx, goBin, rawPath)
-	relTotal := profileTotalSamples(rt.Ctx, goBin, filteredPath)
-	_, _ = fmt.Fprintf(rt.Stdout, "group %s: %s in the process, %s filtered\n", g.Name, rawTotal, relTotal)
-	return filteredPath, nil
+	return rawPath, filteredPath, nil
 }
 
 func profileTotalSamples(ctx context.Context, goBin, path string) string {

@@ -120,7 +120,6 @@ func ensureVerifiedJar(rt *runtime.Runtime, jarPath, jarURL, wantSHA string) err
 	}
 	if _, err := os.Stat(jarPath); err == nil {
 		_, _ = fmt.Fprintf(rt.Stderr, "cached %s does not match SHA-256; re-downloading\n", jarPath)
-		_ = os.Remove(jarPath)
 	}
 	client := &http.Client{Timeout: 2 * time.Minute}
 	req, err := http.NewRequestWithContext(rt.Ctx, http.MethodGet, jarURL, nil)
@@ -198,8 +197,9 @@ func stripExactLine(path, needle string) error {
 	lines := strings.Split(string(data), "\n")
 	kept := make([]string, 0, len(lines))
 	removed := 0
+	trimmedNeedle := strings.TrimSpace(needle)
 	for _, line := range lines {
-		if strings.Contains(line, needle) {
+		if strings.TrimSpace(line) == trimmedNeedle {
 			removed++
 			continue
 		}

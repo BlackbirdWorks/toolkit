@@ -437,13 +437,21 @@ func TestPGOSuiteErrorBranches(t *testing.T) {
 	dir := t.TempDir()
 
 	rt := &runtime.Runtime{Ctx: context.Background(), Stdout: io.Discard, Stderr: io.Discard}
-	require.ErrorContains(t, (&golang.CollectCmd{Config: filepath.Join(dir, "missing.yaml"), Out: filepath.Join(dir, "o")}).Run(rt), "read")
+	require.ErrorContains(
+		t,
+		(&golang.CollectCmd{Config: filepath.Join(dir, "missing.yaml"), Out: filepath.Join(dir, "o")}).Run(rt),
+		"read",
+	)
 	emptyCfg := filepath.Join(dir, "empty.yaml")
 	require.NoError(t, os.WriteFile(emptyCfg, []byte("groups: []\n"), 0o600))
 	require.ErrorContains(t, (&golang.CollectCmd{Config: emptyCfg, Out: filepath.Join(dir, "o")}).Run(rt), "empty")
 
 	require.ErrorContains(t, (&golang.BenchCmd{OutDir: dir, Packages: []string{"."}}).Run(rt), "variant")
-	require.ErrorContains(t, (&golang.BenchCmd{OutDir: dir, Variants: []string{"bad"}, Packages: []string{"."}}).Run(rt), "NAME=PROFILE")
+	require.ErrorContains(
+		t,
+		(&golang.BenchCmd{OutDir: dir, Variants: []string{"bad"}, Packages: []string{"."}}).Run(rt),
+		"NAME=PROFILE",
+	)
 
 	require.ErrorContains(t, (&golang.PRBodyCmd{Dir: dir, Commit: strings.Repeat("a", 40)}).Run(rt), "top.txt")
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "top.txt"), []byte("x"), 0o600))
@@ -460,11 +468,19 @@ func TestPGOSuiteErrorBranches(t *testing.T) {
 	// CollectCmd: group command fails, self-profile missing, filter error.
 	badGroupCfg := filepath.Join(dir, "bad-group.yaml")
 	require.NoError(t, os.WriteFile(badGroupCfg, []byte("groups:\n  - name: g\n    pattern: ^T$\n"), 0o600))
-	require.ErrorContains(t, (&golang.CollectCmd{Config: badGroupCfg, Out: filepath.Join(dir, "out.pgo"), GoCmd: fakeGoFail}).Run(rt), "profile group g failed")
+	require.ErrorContains(
+		t,
+		(&golang.CollectCmd{Config: badGroupCfg, Out: filepath.Join(dir, "out.pgo"), GoCmd: fakeGoFail}).Run(rt),
+		"profile group g failed",
+	)
 
 	noProfGo := filepath.Join(dir, "go-noprof")
 	testhelpers.WriteExec(t, noProfGo, "#!/bin/sh\nexit 0\n")
-	require.ErrorContains(t, (&golang.CollectCmd{Config: badGroupCfg, Out: filepath.Join(dir, "out.pgo"), GoCmd: noProfGo}).Run(rt), "wrote no CPU profile")
+	require.ErrorContains(
+		t,
+		(&golang.CollectCmd{Config: badGroupCfg, Out: filepath.Join(dir, "out.pgo"), GoCmd: noProfGo}).Run(rt),
+		"wrote no CPU profile",
+	)
 
 	// BenchCmd: compile failure, round failure, benchstat failure.
 	require.ErrorContains(t, (&golang.BenchCmd{
@@ -857,5 +873,196 @@ esac
 		Grammar: grammar, Version: "4.13.2", SHA256: goodSHA,
 		Image: "img", JarDir: outAsFile, JarURL: srv.URL + "/ok",
 		Docker: noLineDocker,
+	}).Run(rt))
+
+	// Review regressions:
+	// 1. ValidateCmd rejects zero-sample pprof output when RequireSamples is true.
+	zeroGo := filepath.Join(dir, "go-zero")
+	testhelpers.WriteExec(t, zeroGo, "#!/bin/sh\necho 'Showing nodes accounting for 0, 0% of 0 total'\n")
+	require.ErrorContains(t, (&golang.ValidateCmd{
+		Profile: prof, GoCmd: zeroGo, RequireSamples: true,
+	}).Run(rt), "has no samples")
+
+	// 2. CheckCmd parses quoted -pgo= paths containing spaces.
+	quotedGo := filepath.Join(dir, "go-quoted")
+	testhelpers.WriteExec(t, quotedGo, "#!/bin/sh\nprintf '\\tbuild\\t-pgo=\"/tmp/has space/default.pgo\"\\n'\n")
+	var qOut bytes.Buffer
+	require.NoError(t, (&golang.CheckCmd{
+		Binary: "b", ExpectSuffix: "/has space/default.pgo", GoCmd: quotedGo,
+	}).Run(&runtime.Runtime{Ctx: context.Background(), Stdout: &qOut, Stderr: io.Discard}))
+	assert.Contains(t, qOut.String(), "/tmp/has space/default.pgo")
+
+	// 3. CollectCmd rejects stale g.pprof on SelfProfile group when test writes no self profile.
+	staleDir := filepath.Join(dir, "stale-prof")
+	require.NoError(t, os.MkdirAll(staleDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(staleDir, "sg.pprof"), []byte("stale"), 0o600))
+	staleCfg := filepath.Join(dir, "stale.yaml")
+	require.NoError(
+		t,
+		os.WriteFile(
+			staleCfg,
+			[]byte("profileEnv: SP\ngroups:\n  - name: sg\n    pattern: ^T$\n    selfProfile: true\n"),
+			0o600,
+		),
+	)
+	noWriteGo := filepath.Join(dir, "go-nowrite")
+	testhelpers.WriteExec(t, noWriteGo, "#!/bin/sh\nexit 0\n")
+	require.ErrorContains(t, (&golang.CollectCmd{
+		Config: staleCfg, Out: filepath.Join(dir, "stale-out.pgo"), ProfileDir: staleDir, GoCmd: noWriteGo,
+	}).Run(rt), "wrote no self profile")
+
+	// 4. CollectCmd propagates final pprof -top failure.
+	failTopGo := filepath.Join(dir, "go-failtop")
+	testhelpers.WriteExec(t, failTopGo, `#!/bin/sh
+if [ "$1" = "test" ]; then
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "-cpuprofile" ]; then echo "prof" > "$arg"; fi
+    prev="$arg"
+  done
+  exit 0
+fi
+if [ "$1" = "tool" ] && [ "$2" = "pprof" ] && [ "$3" = "-top" ]; then
+  case "$*" in
+    *fail-top.pgo*) exit 1 ;;
+  esac
+  echo "Duration: 1s, Total samples = 1s (100%)"
+  exit 0
+fi
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-output" ]; then echo "ok" > "$arg"; fi
+  prev="$arg"
+done
+exit 0
+`)
+	require.ErrorContains(t, (&golang.CollectCmd{
+		Config: badGroupCfg, Out: filepath.Join(dir, "fail-top.pgo"), GoCmd: failTopGo,
+	}).Run(rt), "report top nodes")
+
+	// 5. BenchCmd keeps . and ./root distinct without artifact collision.
+	colDir := filepath.Join(dir, "col-bench")
+	require.NoError(t, os.MkdirAll(filepath.Join(colDir, "root"), 0o750))
+	colOutDir := filepath.Join(dir, "col-out")
+	var bcOut bytes.Buffer
+	require.NoError(t, (&golang.BenchCmd{
+		OutDir: colOutDir, Variants: []string{"a=off"}, Packages: []string{".", "./root"},
+		Dir: colDir, Count: 1, BenchTime: "1ms", GoCmd: okRunGo, Benchstat: fakeBS,
+	}).Run(&runtime.Runtime{Ctx: context.Background(), Stdout: &bcOut, Stderr: io.Discard}))
+	assert.Contains(t, bcOut.String(), "### .\n")
+	assert.Contains(t, bcOut.String(), "### ./root\n")
+	entries, eErr := os.ReadDir(filepath.Join(colOutDir, "a"))
+	require.NoError(t, eErr)
+	assert.Len(t, entries, 4) // 2 binaries + 2 logs
+
+	// 6. AntlrGenCmd stripExactLine preserves larger lines containing needle as substring.
+	subOut := filepath.Join(dir, "sub_parser.go")
+	subDocker := filepath.Join(dir, "docker-sub")
+	testhelpers.WriteExec(t, subDocker, fmt.Sprintf(`#!/bin/sh
+cat > %q <<'EOF'
+package p
+func a(failed bool) {
+	if failed { goto errorExit }
+	goto errorExit
+}
+EOF
+`, subOut))
+	require.NoError(t, (&golang.AntlrGenCmd{
+		Grammar: grammar, Version: "4.13.2", SHA256: goodSHA,
+		Image: "img", JarDir: jarDir, JarURL: srv.URL + "/404",
+		StripFile: subOut, StripLine: "goto errorExit",
+		Docker: subDocker, GoCmd: "go",
+	}).Run(rt))
+	subGot, sErr := os.ReadFile(subOut)
+	require.NoError(t, sErr)
+	assert.Contains(t, string(subGot), "if failed { goto errorExit }")
+	assert.NotContains(t, string(subGot), "\tgoto errorExit\n")
+
+	// Claude review regressions:
+	// 7. gh stderr preserved with PGO_PR_TOKEN hint on 403.
+	gh403 := filepath.Join(dir, "gh-403")
+	testhelpers.WriteExec(t, gh403, "#!/bin/sh\necho 'HTTP 403: Resource not accessible by integration' >&2\nexit 1\n")
+	err403 := baseOpen(gh403).Run(rt)
+	require.ErrorContains(t, err403, "Resource not accessible by integration")
+	require.ErrorContains(t, err403, "PGO_PR_TOKEN")
+
+	// 8. Branch equal to BaseBranch refused; empty TokenKind defaults to github; invalid TokenKind returns ExitUsage.
+	eqBranch := baseOpen(gh403)
+	eqBranch.Branch = "main"
+	require.ErrorContains(t, eqBranch.Run(rt), "must differ from base-branch")
+
+	badTok := baseOpen(gh403)
+	badTok.TokenKind = "bogus"
+	assert.Equal(t, runtime.ExitUsage, runtime.ExitCodeOf(badTok.Run(rt)))
+
+	emptyTok := baseOpen(gh403)
+	emptyTok.TokenKind = ""
+	require.ErrorContains(t, emptyTok.Run(rt), "PGO_PR_TOKEN")
+
+	// 9. PRBodyCmd renders optional workload.txt, sources.txt, merging.txt sections.
+	secDir := filepath.Join(dir, "pb-sections")
+	require.NoError(t, os.MkdirAll(secDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(secDir, "top.txt"), []byte("fn1\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(secDir, "overlap.txt"), []byte("share 0.8\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(secDir, "workload.txt"), []byte("wrk details"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(secDir, "sources.txt"), []byte("src details\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(secDir, "merging.txt"), []byte("mrg details"), 0o600))
+	var secOut bytes.Buffer
+	require.NoError(t, (&golang.PRBodyCmd{Dir: secDir, Commit: strings.Repeat("a", 40)}).Run(
+		&runtime.Runtime{Ctx: context.Background(), Stdout: &secOut, Stderr: io.Discard},
+	))
+	assert.Contains(t, secOut.String(), "## Workload\n\nwrk details\n")
+	assert.Contains(t, secOut.String(), "## Profile sources\n\nsrc details\n")
+	assert.Contains(t, secOut.String(), "## Merging\n\nmrg details\n")
+
+	// 10. OpenPRCmd passes isCrossRepository == false filter to gh pr list.
+	jqLog := filepath.Join(dir, "jq.log")
+	ghLog := filepath.Join(dir, "gh-jq")
+	testhelpers.WriteExec(t, ghLog, fmt.Sprintf(`#!/bin/sh
+echo "$*" >> %q
+case "$*" in
+  "pr list"*) exit 0 ;;
+  "api repos/o/r/git/ref/heads/auto/pgo"*) exit 1 ;;
+  "api repos/o/r/git/ref/heads/main"*) echo %s ;;
+  "api repos/o/r/git/refs"*) exit 0 ;;
+  "api graphql"*) echo %s ;;
+  "pr create"*) exit 1 ;;
+esac
+`, jqLog, strings.Repeat("a", 40), strings.Repeat("b", 40)))
+	_ = baseOpen(ghLog).Run(rt)
+	jqBytes, jqErr := os.ReadFile(jqLog)
+	require.NoError(t, jqErr)
+	assert.Contains(t, string(jqBytes), "isCrossRepository")
+
+	// 11. CollectCmd preserves caller env over config DefaultEnv.
+	envCfg := filepath.Join(dir, "env.yaml")
+	require.NoError(
+		t,
+		os.WriteFile(
+			envCfg,
+			[]byte("env:\n  - PATH=/should/not/override\ngroups:\n  - name: eg\n    pattern: ^T$\n"),
+			0o600,
+		),
+	)
+	envGo := filepath.Join(dir, "go-env")
+	testhelpers.WriteExec(t, envGo, `#!/bin/sh
+if [ "$1" = "test" ]; then
+  if [ "$PATH" = "/should/not/override" ]; then exit 2; fi
+  prev=""
+  for arg in "$@"; do
+    if [ "$prev" = "-cpuprofile" ]; then echo "prof" > "$arg"; fi
+    prev="$arg"
+  done
+  exit 0
+fi
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "-output" ]; then echo "ok" > "$arg"; fi
+  prev="$arg"
+done
+echo "Duration: 1s, Total samples = 1s (100%)"
+`)
+	require.NoError(t, (&golang.CollectCmd{
+		Config: envCfg, Out: filepath.Join(dir, "env.pgo"), GoCmd: envGo,
 	}).Run(rt))
 }

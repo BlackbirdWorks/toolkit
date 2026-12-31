@@ -1,12 +1,13 @@
 package golang
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -81,11 +82,14 @@ func (c *BenchCmd) Run(rt *runtime.Runtime) error {
 
 func pkgSlug(pkg string) string {
 	trimmed := strings.TrimPrefix(pkg, "./")
+	var slug string
 	if trimmed == "." || trimmed == "" {
-		return "root"
+		slug = "root"
+	} else {
+		slug = strings.NewReplacer("/", "__", ".", "__").Replace(trimmed)
 	}
-	r := strings.NewReplacer("/", "__", ".", "__")
-	return r.Replace(trimmed)
+	sum := sha256.Sum256([]byte(pkg))
+	return slug + "_" + hex.EncodeToString(sum[:4])
 }
 
 func (c *BenchCmd) compileAll(
@@ -251,6 +255,6 @@ func (c *BenchCmd) writeTables(rt *runtime.Runtime, benchstatBin, absOut string,
 	if err := os.WriteFile(tablesPath, []byte(combined), 0o600); err != nil {
 		return err
 	}
-	_, _ = rt.Stdout.Write([]byte(strconv.Quote("")[:0] + combined))
+	_, _ = rt.Stdout.Write([]byte(combined))
 	return nil
 }

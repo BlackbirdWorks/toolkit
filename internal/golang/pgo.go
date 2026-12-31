@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -18,8 +19,8 @@ import (
 )
 
 var (
-	pgoSettingRe  = regexp.MustCompile(`(?m)^\s+build\s+-pgo=(\S+)\s*$`)
-	pgoSamplesRe  = regexp.MustCompile(`(?m)^Showing nodes accounting for [0-9.]+[a-zA-Z%]*, `)
+	pgoSettingRe  = regexp.MustCompile(`(?m)^\s+build\s+-pgo=(.+?)\s*$`)
+	pgoSamplesRe  = regexp.MustCompile(`(?m)^Showing nodes accounting for ([0-9.]+)[a-zA-Z%]*, `)
 	pgoFlatHdrRe  = regexp.MustCompile(`^\s*flat\s+flat%`)
 	pgoDurationRe = regexp.MustCompile(`(?m)^Duration:.*Total samples = ([^ ]+) `)
 )
@@ -97,11 +98,20 @@ func (c *ValidateCmd) Run(rt *runtime.Runtime) error {
 	if err != nil {
 		return fmt.Errorf("validate profile %s via pprof: %w: %s", c.Profile, err, strings.TrimSpace(string(out)))
 	}
-	if c.RequireSamples && !pgoSamplesRe.Match(out) {
+	if c.RequireSamples && !hasNonZeroSamples(out) {
 		return fmt.Errorf("profile %s has no samples", c.Profile)
 	}
 	_, _ = fmt.Fprintf(rt.Stdout, "valid Go PGO profile: %s (%d bytes)\n", c.Profile, info.Size())
 	return nil
+}
+
+func hasNonZeroSamples(out []byte) bool {
+	m := pgoSamplesRe.FindSubmatch(out)
+	if m == nil {
+		return false
+	}
+	v, err := strconv.ParseFloat(string(m[1]), 64)
+	return err == nil && v > 0
 }
 
 // CheckCmd verifies a Go binary was compiled with `-pgo=...`.
@@ -122,7 +132,12 @@ func (c *CheckCmd) Run(rt *runtime.Runtime) error {
 	if m == nil {
 		return fmt.Errorf("%s was not built with a -pgo= profile", c.Binary)
 	}
-	val := string(m[1])
+	val := strings.TrimSpace(string(m[1]))
+	if len(val) >= 2 && val[0] == '"' && val[len(val)-1] == '"' {
+		if unq, uErr := strconv.Unquote(val); uErr == nil {
+			val = unq
+		}
+	}
 	if c.ExpectSuffix != "" && !strings.HasSuffix(val, c.ExpectSuffix) {
 		return fmt.Errorf("%s was built with -pgo=%s (expected suffix %s)", c.Binary, val, c.ExpectSuffix)
 	}
@@ -212,6 +227,7 @@ func (c *OverlapCmd) Run(rt *runtime.Runtime) error {
 
 func topFlatNames(ctx context.Context, goBin, profile string, n int) ([]string, error) {
 	out, err := proc.Command(ctx, goBin, "tool", "pprof", "-top", "-flat",
+		"-nodefraction=0", "-edgefraction=0",
 		fmt.Sprintf("-nodecount=%d", n), profile).Output()
 	if err != nil {
 		return nil, fmt.Errorf("pprof top on %s: %w", profile, err)

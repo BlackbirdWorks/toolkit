@@ -1,11 +1,14 @@
 package golang
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -19,10 +22,10 @@ var sha40HexRe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // PRBodyCmd renders the pull request body for a Go PGO refresh.
 type PRBodyCmd struct {
-	Dir         string `arg:"" help:"Directory containing top.txt and overlap.txt."`
+	Dir         string `arg:"" help:"Directory containing top.txt and overlap.txt (and optional workload.txt, sources.txt, merging.txt)."`
 	Commit      string `env:"PGO_COMMIT" help:"Commit SHA that was profiled." name:"commit" required:""`
 	Date        string `env:"PGO_DATE" help:"UTC date string (default: today YYYY-MM-DD)." name:"date"`
-	ProfilePath string `default:"cmd/relayproxy/default.pgo" help:"Committed profile path named in body." name:"profile-path"`
+	ProfilePath string `default:"default.pgo" help:"Committed profile path named in body." name:"profile-path"`
 	Issue       string `help:"Optional issue footer (for example: Part of #84)." name:"issue"`
 }
 
@@ -44,6 +47,24 @@ func (c *PRBodyCmd) Run(rt *runtime.Runtime) error {
 	fmt.Fprintf(&sb, "Weekly refresh of `%s` (the PGO workflow).\n\n", c.ProfilePath)
 	fmt.Fprintf(&sb, "- Date: %s\n", date)
 	fmt.Fprintf(&sb, "- Commit profiled: %s\n\n", c.Commit)
+	for _, sec := range []struct {
+		file    string
+		heading string
+	}{
+		{"workload.txt", "Workload"},
+		{"sources.txt", "Profile sources"},
+		{"merging.txt", "Merging"},
+	} {
+		data, rErr := os.ReadFile(filepath.Join(c.Dir, sec.file))
+		if rErr == nil && len(bytes.TrimSpace(data)) > 0 {
+			fmt.Fprintf(&sb, "## %s\n\n", sec.heading)
+			sb.Write(data)
+			if !strings.HasSuffix(string(data), "\n") {
+				sb.WriteByte('\n')
+			}
+			sb.WriteByte('\n')
+		}
+	}
 	sb.WriteString("## Top functions of the new profile\n\n```\n")
 	sb.Write(top)
 	if !strings.HasSuffix(string(top), "\n") {
@@ -71,10 +92,10 @@ type OpenPRCmd struct {
 	BaseSHA     string `env:"BASE_SHA" help:"40-hex commit SHA that the profile was measured on." name:"base-sha" required:""`
 	Branch      string `env:"PGO_BRANCH" help:"Fixed automation branch name." name:"branch" required:""`
 	BaseBranch  string `default:"main" help:"Base branch to branch from and target." name:"base-branch"`
-	ProfilePath string `default:"cmd/relayproxy/default.pgo" help:"Repository path of the committed profile." name:"profile-path"`
-	Title       string `default:"perf: refresh the PGO profile of the relay proxy" help:"Pull request title." name:"title"`
+	ProfilePath string `default:"default.pgo" help:"Repository path of the committed profile." name:"profile-path"`
+	Title       string `default:"perf: refresh the PGO profile" help:"Pull request title." name:"title"`
 	Workflow    string `default:"ci.yml" help:"Workflow dispatched when token-kind is github." name:"workflow"`
-	TokenKind   string `default:"github" enum:"github,custom" env:"PGO_TOKEN_KIND" help:"github or custom token." name:"token-kind"`
+	TokenKind   string `default:"github" env:"PGO_TOKEN_KIND" help:"github or custom token (empty defaults to github)." name:"token-kind"`
 	GHBin       string `default:"gh" env:"TOOLKIT_GH" help:"GitHub CLI executable." name:"gh"`
 	GoCmd       string `default:"go" env:"GOCMD" help:"Go executable for profile validation." name:"go-cmd"`
 	MinBytes    int64  `default:"4096" env:"PGO_PROFILE_MIN_BYTES" help:"Minimum profile size in bytes." name:"min-bytes"`
@@ -85,6 +106,19 @@ type OpenPRCmd struct {
 func (c *OpenPRCmd) Run(rt *runtime.Runtime) error {
 	if !sha40HexRe.MatchString(c.BaseSHA) {
 		return fmt.Errorf("base-sha %q is not a 40-hex commit id", c.BaseSHA)
+	}
+	if c.Branch == c.BaseBranch {
+		return fmt.Errorf("branch %q must differ from base-branch %q", c.Branch, c.BaseBranch)
+	}
+	tokenKind := strings.TrimSpace(c.TokenKind)
+	if tokenKind == "" {
+		tokenKind = "github"
+	}
+	if tokenKind != "github" && tokenKind != "custom" {
+		return &runtime.ExitError{
+			Code: runtime.ExitUsage,
+			Err:  fmt.Errorf("invalid token-kind %q (allowed: github, custom)", c.TokenKind),
+		}
 	}
 	if err := (&ValidateCmd{
 		Profile:        c.Profile,
@@ -106,10 +140,11 @@ func (c *OpenPRCmd) Run(rt *runtime.Runtime) error {
 	if ghBin == "" {
 		ghBin = "gh"
 	}
+	listJQ := `[.[] | select(.isCrossRepository == false)][0].number // empty`
 	number, err := ghRunTrim(rt, ghBin, "pr", "list", "--repo", c.Repo,
-		"--head", c.Branch, "--state", "open", "--json", "number", "--jq", ".[0].number // empty")
+		"--head", c.Branch, "--state", "open", "--json", "number,isCrossRepository", "--jq", listJQ)
 	if err != nil {
-		return fmt.Errorf("list open PR for %s: %w", c.Branch, err)
+		return ghErrHint("list open PR for "+c.Branch, tokenKind, err)
 	}
 
 	head, err := c.prepareBranch(rt, ghBin, number)
@@ -125,22 +160,22 @@ func (c *OpenPRCmd) Run(rt *runtime.Runtime) error {
 	if number != "" {
 		if _, eErr := ghRunTrim(rt, ghBin, "pr", "edit", number, "--repo", c.Repo,
 			"--title", c.Title, "--body-file", c.BodyFile); eErr != nil {
-			return fmt.Errorf("edit PR #%s: %w", number, eErr)
+			return ghErrHint("edit PR #"+number, tokenKind, eErr)
 		}
 		_, _ = fmt.Fprintf(rt.Stdout, "updated pull request #%s\n", number)
 	} else {
 		if _, cErr := ghRunTrim(rt, ghBin, "pr", "create", "--repo", c.Repo,
 			"--base", c.BaseBranch, "--head", c.Branch, "--title", c.Title, "--body-file", c.BodyFile); cErr != nil {
-			return fmt.Errorf("create PR: %w", cErr)
+			return ghErrHint("create PR", tokenKind, cErr)
 		}
 		number, err = ghRunTrim(rt, ghBin, "pr", "list", "--repo", c.Repo,
-			"--head", c.Branch, "--state", "open", "--json", "number", "--jq", ".[0].number // empty")
+			"--head", c.Branch, "--state", "open", "--json", "number,isCrossRepository", "--jq", listJQ)
 		if err != nil || number == "" {
 			return fmt.Errorf("pull request not found after creation")
 		}
 	}
 
-	if c.TokenKind != "custom" {
+	if tokenKind != "custom" {
 		if _, err := ghRunTrim(
 			rt,
 			ghBin,
@@ -152,12 +187,12 @@ func (c *OpenPRCmd) Run(rt *runtime.Runtime) error {
 			"--ref",
 			c.Branch,
 		); err != nil {
-			return fmt.Errorf("dispatch %s: %w", c.Workflow, err)
+			return ghErrHint("dispatch "+c.Workflow, tokenKind, err)
 		}
 		_, _ = fmt.Fprintf(rt.Stdout, "dispatched %s on %s\n", c.Workflow, c.Branch)
 	}
 	if _, err := ghRunTrim(rt, ghBin, "pr", "merge", number, "--repo", c.Repo, "--auto", "--squash"); err != nil {
-		return fmt.Errorf("enable auto-merge on PR #%s: %w", number, err)
+		return ghErrHint("enable auto-merge on PR #"+number, tokenKind, err)
 	}
 	_, _ = fmt.Fprintf(rt.Stdout, "auto-merge enabled on pull request #%s\n", number)
 	return nil
@@ -255,10 +290,31 @@ func (c *OpenPRCmd) commitProfile(rt *runtime.Runtime, ghBin, head string) (stri
 	return oid, nil
 }
 
+func ghErrHint(op, tokenKind string, err error) error {
+	if tokenKind == "github" {
+		msg := err.Error()
+		if strings.Contains(msg, "403") || strings.Contains(msg, "Resource not accessible") {
+			return fmt.Errorf("%s: %w (configure PGO_PR_TOKEN with a token allowed to write PRs)", op, err)
+		}
+	}
+	return fmt.Errorf("%s: %w", op, err)
+}
+
 func ghRunTrim(rt *runtime.Runtime, ghBin string, args ...string) (string, error) {
-	out, err := proc.Command(rt.Ctx, ghBin, args...).Output()
-	if err != nil {
+	var stdout, stderr bytes.Buffer
+	cmd := proc.Command(rt.Ctx, ghBin, args...)
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" && errors.As(err, &exitErr) {
+			msg = strings.TrimSpace(string(exitErr.Stderr))
+		}
+		if msg != "" {
+			return "", fmt.Errorf("%w: %s", err, msg)
+		}
 		return "", err
 	}
-	return strings.TrimSpace(string(out)), nil
+	return strings.TrimSpace(stdout.String()), nil
 }
