@@ -1,0 +1,22 @@
+{
+ "kind": "rust",
+ "binary_bytes": 8000000,
+ "ready_s": 0.2,
+ "idle_after_load_mib": 5.5,
+ "peak_mib": 0,
+ "cases": {
+  "a_case": {
+   "rps": 250.0,
+   "p50_ms": 0.4,
+   "p99_ms": 1.0,
+   "codes": {
+    "200": 250
+   },
+   "errors": {},
+   "valkey_calls": {
+    "smismember": 5
+   },
+   "load_before": "0.60"
+  }
+ }
+}
