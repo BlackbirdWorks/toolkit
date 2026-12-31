@@ -22,6 +22,7 @@ func TestTestsCmd(t *testing.T) {
 		wantPattern   string
 		wantCount     string
 		wantStdoutAll []string
+		wantStderr    string
 		wantStdoutNot []string
 	}{
 		{
@@ -50,6 +51,7 @@ func TestTestsCmd(t *testing.T) {
 				dir := setupModule(t)
 				return shard.TestsCmd{Paths: []string{"./cmd/app"}, Index: 1, Total: 2, Dir: dir}, filepath.Join(dir, "gh.out")
 			},
+			wantStderr:  "::warning::shard 1 of 2 has no tests",
 			wantPattern: "^$",
 			wantCount:   "0",
 		},
@@ -129,13 +131,14 @@ func TestTestsCmd(t *testing.T) {
 			t.Parallel()
 
 			cmd, outPath := tc.setup(t)
-			rt, stdout, _ := makeRT(outPath)
+			rt, stdout, stderr := makeRT(outPath)
 			err := cmd.Run(rt)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
+			assert.Contains(t, stderr.String(), tc.wantStderr)
 			if tc.wantPattern != "" {
 				assert.Equal(t, tc.wantPattern, strings.TrimSpace(stdout.String()))
 				if outPath != "" {

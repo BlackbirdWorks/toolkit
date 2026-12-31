@@ -19,6 +19,7 @@ func TestPackagesCmd(t *testing.T) {
 		setup         func(t *testing.T) (shard.PackagesCmd, string)
 		wantErr       bool
 		wantStdoutAll []string
+		wantStderr    string
 		wantOutputAll []string
 		wantOutputNot []string
 	}{
@@ -123,6 +124,17 @@ func TestPackagesCmd(t *testing.T) {
 			wantStdoutAll: []string{".\n"},
 		},
 		{
+			name: "more shards than packages warns about the empty shard",
+			setup: func(t *testing.T) (shard.PackagesCmd, string) {
+				t.Helper()
+				dir := setupModule(t)
+				return shard.PackagesCmd{Total: 9, Index: 8, Dir: dir, Patterns: []string{"./..."}},
+					filepath.Join(dir, "gh.out")
+			},
+			wantStderr:    "::warning::shard 8 of 9 has no packages",
+			wantOutputAll: []string{"count=0"},
+		},
+		{
 			name: "rejects zero total",
 			setup: func(t *testing.T) (shard.PackagesCmd, string) {
 				t.Helper()
@@ -200,13 +212,14 @@ func TestPackagesCmd(t *testing.T) {
 			t.Parallel()
 
 			cmd, outPath := tc.setup(t)
-			rt, stdout, _ := makeRT(outPath)
+			rt, stdout, stderr := makeRT(outPath)
 			err := cmd.Run(rt)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
 			}
 			require.NoError(t, err)
+			assert.Contains(t, stderr.String(), tc.wantStderr)
 			for _, want := range tc.wantStdoutAll {
 				assert.Contains(t, stdout.String(), want)
 			}

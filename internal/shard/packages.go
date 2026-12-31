@@ -89,6 +89,12 @@ func (c *PackagesCmd) Run(rt *runtime.Runtime) error {
 		_, _ = fmt.Fprintln(rt.Stdout, joined)
 	}
 
+	if len(items) == 0 {
+		// go test with no package tests only the current folder and can pass, so say so.
+		gha.WarningAnnotation(rt.Stderr, fmt.Sprintf(
+			"shard %d of %d has no packages: skip the tests when count is 0", c.Index, c.Total))
+	}
+
 	outputs := map[string]string{
 		"pkgs":  strings.Join(items, " "),
 		"count": fmt.Sprintf("%d", len(items)),

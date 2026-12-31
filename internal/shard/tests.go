@@ -82,6 +82,9 @@ func (c *TestsCmd) Run(rt *runtime.Runtime) error {
 		pattern = "^(" + strings.Join(selected, "|") + ")$"
 	}
 	_, _ = fmt.Fprintln(rt.Stdout, pattern)
+	if len(selected) == 0 {
+		gha.WarningAnnotation(rt.Stderr, fmt.Sprintf("shard %d of %d has no tests: it runs nothing", c.Index, c.Total))
+	}
 	return gha.WriteOutputs(rt.OutputPath(), map[string]string{
 		"pattern": pattern,
 		"count":   fmt.Sprintf("%d", len(selected)),

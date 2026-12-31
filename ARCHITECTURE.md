@@ -207,7 +207,7 @@ files:
   - `shard packages --strategy loc`: sorted descending by Go LOC, tie-broken ascending by repo-relative path (`rel`), assigned greedily (LPT) to the shard with lowest total LOC, then each shard is sorted ascending by `importPath`.
   - `shard tests`: sorted ascending by function name (`Test*`).
 - **`TestMain` is excluded**: `shard tests` parses the Go AST and matches only top-level `func Test*(t *testing.T)` functions (excluding `TestMain`), unlike `grep '^func Test'`.
-- **Empty shards**: When no test is assigned to a shard, `shard tests` emits `pattern=^$` (never empty string `""`, because `go test -run ''` matches every test) and `count=0`. Callers can inspect `steps.shard.outputs.count != '0'` to skip running `go test`.
+- **Empty shards**: When no test is assigned to a shard, `shard tests` emits `pattern=^$` (never empty string `""`, because `go test -run ''` matches every test) and `count=0`. Callers can inspect `steps.shard.outputs.count != '0'` to skip running `go test`. An empty shard of `shard tests` or `shard packages` still exits 0 and writes a `::warning::` line on stderr. A caller of `shard packages` must check `count`: `go test` with an empty package list tests only the current folder.
 
 ## Composite Actions
 
