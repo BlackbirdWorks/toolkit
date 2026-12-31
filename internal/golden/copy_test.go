@@ -225,6 +225,46 @@ func TestGoldenCopy(t *testing.T) {
 		assert.NoFileExists(t, filepath.Join(dst, "copied/ignored.yaml"))
 	})
 
+	t.Run("a written file has the mode git records for its source", func(t *testing.T) {
+		t.Parallel()
+		src, _, _ := initCopySourceRepo(t)
+		script := writeCopyFile(t, src, "suites/run.sh", "#!/bin/sh\n")
+		require.NoError(t, os.Chmod(script, 0o755))
+		runGit(t, src, "add", "suites/run.sh")
+		runGit(t, src, "update-index", "--chmod=+x", "suites/run.sh")
+		runGit(t, src, "commit", "-m", "script")
+
+		dst := t.TempDir()
+		// The mode of an existing destination does not survive: the source decides.
+		writeCopyFile(t, dst, "copied/bootstrap.yaml", "old\n")
+		cfgPath := writeCopyFile(t, dst, "copy.yaml", strings.Join([]string{
+			"repository: example/source",
+			"sourceSubdir: suites",
+			"targetDir: copied",
+			"manifest: SOURCE.json",
+			"files:",
+			"  - from: run.sh",
+			"  - from: bootstrap.yaml",
+		}, "\n")+"\n")
+		code, _, stderr := runGoldenCopy("--config", cfgPath, "--source", src, "--root", dst)
+		require.Equal(t, runtime.ExitOK, code, "stderr=%s", stderr)
+
+		for name, want := range map[string]os.FileMode{
+			"copied/run.sh":         0o755,
+			"copied/bootstrap.yaml": 0o644,
+			"SOURCE.json":           0o644,
+		} {
+			info, err := os.Stat(filepath.Join(dst, name))
+			require.NoError(t, err)
+			if goruntime.GOOS == "windows" {
+				// Windows keeps only the read-only bit.
+				assert.NotZero(t, info.Mode().Perm()&0o200, name)
+				continue
+			}
+			assert.Equal(t, want, info.Mode().Perm(), name)
+		}
+	})
+
 	t.Run("partial source failure writes neither files nor manifest", func(t *testing.T) {
 		t.Parallel()
 		src, _, _ := initCopySourceRepo(t)

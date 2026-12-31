@@ -23,6 +23,12 @@ import (
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 )
 
+// The modes a written file gets: those git can record.
+const (
+	modeRegular    os.FileMode = 0o644
+	modeExecutable os.FileMode = 0o755
+)
+
 // CopyCmd copies files from a clean git checkout, applies text replacements,
 // and writes (or verifies) a JSON manifest with the source commit and SHA-256 hashes.
 type CopyCmd struct {
@@ -114,6 +120,7 @@ type preparedFile struct {
 	to     string
 	data   []byte
 	digest string
+	mode   os.FileMode
 	err    string
 }
 
@@ -154,7 +161,7 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 	var (
 		commit    string
 		dirtyErr  error
-		tracked   map[string]bool
+		tracked   map[string]os.FileMode
 		trackErr  error
 		commitErr error
 		gitWG     sync.WaitGroup
@@ -227,7 +234,8 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 	prepareOne := func(i int) {
 		f := cfg.Files[i]
 		srcRel := srcRelPaths[i]
-		if !tracked[srcRel] {
+		mode, isTracked := tracked[srcRel]
+		if !isTracked {
 			prepared[i] = preparedFile{
 				to:  f.To,
 				err: fmt.Sprintf("source %s is not a tracked regular file at %s", f.From, commit),
@@ -246,6 +254,7 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 		sum := sha256.Sum256(data)
 		prepared[i] = preparedFile{
 			to:     f.To,
+			mode:   mode,
 			data:   data,
 			digest: hex.EncodeToString(sum[:]),
 		}
@@ -324,7 +333,7 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 	writeFailed := false
 	for _, p := range prepared {
 		dstRel := path.Clean(path.Join(cfg.TargetDir, p.to))
-		if wErr := writeFileAtomicInRoot(dstRoot, rootAbs, evalRootAbs, dstRel, p.data, &tempSeq); wErr != nil {
+		if wErr := writeFileAtomicInRoot(dstRoot, rootAbs, evalRootAbs, dstRel, p.data, p.mode, &tempSeq); wErr != nil {
 			writeFailed = true
 			rep.add(rt, c.JSON, stateFail, p.to, fmt.Sprintf("write: %v", wErr))
 			continue
@@ -340,6 +349,7 @@ func (c *CopyCmd) Run(rt *runtime.Runtime) error {
 			evalRootAbs,
 			cfg.Manifest,
 			manifestBytes,
+			modeRegular,
 			&tempSeq,
 		); wErr != nil {
 			rep.add(rt, c.JSON, stateFail, cfg.Manifest, fmt.Sprintf("write: %v", wErr))
@@ -494,7 +504,7 @@ func verifyTrackedRegularFiles(
 	ctx context.Context,
 	gitBin, srcAbs, commit string,
 	relPaths []string,
-) (map[string]bool, error) {
+) (map[string]os.FileMode, error) {
 	args := make([]string, 0, len(relPaths)+6)
 	// Without --full-tree, ls-tree takes and prints paths relative to srcAbs, which may be a folder
 	// below the top of the checkout. The files are read relative to the same folder.
@@ -504,7 +514,7 @@ func verifyTrackedRegularFiles(
 	if err != nil {
 		return nil, fmt.Errorf("list tracked files at %s: %w", commit, err)
 	}
-	tracked := make(map[string]bool, len(relPaths))
+	tracked := make(map[string]os.FileMode, len(relPaths))
 	for _, entry := range bytes.Split(out, []byte{0}) {
 		if len(entry) == 0 {
 			continue
@@ -518,8 +528,14 @@ func verifyTrackedRegularFiles(
 			continue
 		}
 		mode, objType := fields[0], fields[1]
-		if objType == "blob" && mode != "120000" {
-			tracked[string(filePath)] = true
+		if objType != "blob" || mode == "120000" {
+			continue
+		}
+		// The mode git records, which does not depend on the umask of the checkout.
+		if mode == "100755" {
+			tracked[string(filePath)] = modeExecutable
+		} else {
+			tracked[string(filePath)] = modeRegular
 		}
 	}
 	return tracked, nil
@@ -636,6 +652,7 @@ func writeFileAtomicInRoot(
 	dstRoot *os.Root,
 	rootAbs, evalRootAbs, relPath string,
 	data []byte,
+	mode os.FileMode,
 	tempSeq *atomic.Uint64,
 ) error {
 	parentRel := path.Dir(relPath)
@@ -666,7 +683,7 @@ func writeFileAtomicInRoot(
 	if parentRel != "." && parentRel != "" {
 		tmpRel = parentRel + "/" + tmpName
 	}
-	out, err := dstRoot.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	out, err := dstRoot.OpenFile(tmpRel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 	if err != nil {
 		return err
 	}
@@ -682,6 +699,11 @@ func writeFileAtomicInRoot(
 	}
 	tmpAbs := filepath.Join(rootAbs, filepath.FromSlash(tmpRel))
 	dstAbs := filepath.Join(rootAbs, filepath.FromSlash(relPath))
+	// Chmod after create, so that the umask does not narrow the mode.
+	if cErr := os.Chmod(tmpAbs, mode); cErr != nil {
+		_ = dstRoot.Remove(tmpRel)
+		return cErr
+	}
 	if rErr := os.Rename(tmpAbs, dstAbs); rErr != nil {
 		_ = dstRoot.Remove(tmpRel)
 		return rErr
