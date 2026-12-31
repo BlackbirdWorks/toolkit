@@ -11,17 +11,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/proc"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
 	"github.com/blackbirdworks/toolkit/internal/secretscan"
-)
-
-var (
-	gosumLineRe = regexp.MustCompile(`^[^\s]+ v[^\s]+ h1:[A-Za-z0-9+/=]+$`)
 )
 
 // Cmd groups check subcommands.
@@ -42,9 +40,7 @@ type GoSumCmd struct {
 
 // Run walks Dir for go.sum files and verifies every line matches the hash format.
 func (c *GoSumCmd) Run(rt *runtime.Runtime) error {
-	failed := false
-	filesChecked := 0
-
+	var files []string
 	err := filepath.WalkDir(c.Dir, func(p string, d fs.DirEntry, wErr error) error {
 		if wErr != nil {
 			return wErr
@@ -58,26 +54,60 @@ func (c *GoSumCmd) Run(rt *runtime.Runtime) error {
 			}
 			return nil
 		}
-		if d.Name() != "go.sum" {
-			return nil
-		}
-		filesChecked++
-		badLines, err := GoSumFile(p)
-		if err != nil {
-			return err
-		}
-		if len(badLines) > 0 {
-			failed = true
-			gha.ErrorAnnotation(
-				rt.Stderr,
-				p,
-				fmt.Sprintf("go.sum contains %d line(s) not matching hash shape: lines %v", len(badLines), badLines),
-			)
+		if d.Name() == "go.sum" {
+			files = append(files, p)
 		}
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	slices.Sort(files)
+
+	type fileResult struct {
+		bad []int
+		err error
+	}
+	results := make([]fileResult, len(files))
+	if len(files) <= 1 {
+		for i, p := range files {
+			bad, fErr := GoSumFile(p)
+			results[i] = fileResult{bad: bad, err: fErr}
+		}
+	} else {
+		workers := min(len(files), max(1, goruntime.GOMAXPROCS(0)))
+		jobs := make(chan int, len(files))
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					bad, fErr := GoSumFile(files[i])
+					results[i] = fileResult{bad: bad, err: fErr}
+				}
+			}()
+		}
+		for i := range files {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
+
+	failed := false
+	for i, res := range results {
+		if res.err != nil {
+			return res.err
+		}
+		if len(res.bad) > 0 {
+			failed = true
+			gha.ErrorAnnotation(
+				rt.Stderr,
+				files[i],
+				fmt.Sprintf("go.sum contains %d line(s) not matching hash shape: lines %v", len(res.bad), res.bad),
+			)
+		}
 	}
 	if failed {
 		return &runtime.ExitError{
@@ -86,7 +116,7 @@ func (c *GoSumCmd) Run(rt *runtime.Runtime) error {
 			Printed: true,
 		}
 	}
-	_, _ = fmt.Fprintf(rt.Stdout, "OK: %d go.sum file(s) validated\n", filesChecked)
+	_, _ = fmt.Fprintf(rt.Stdout, "OK: %d go.sum file(s) validated\n", len(files))
 	return nil
 }
 
@@ -103,11 +133,49 @@ func GoSumFile(path string) ([]int, error) {
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
-		if !gosumLineRe.MatchString(sc.Text()) {
+		if !validGoSumLine(sc.Bytes()) {
 			bad = append(bad, lineNo)
 		}
 	}
 	return bad, sc.Err()
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
+}
+
+// validGoSumLine matches `^[^\s]+ v[^\s]+ h1:[A-Za-z0-9+/=]+$` without allocations.
+func validGoSumLine(line []byte) bool {
+	i, n := 0, len(line)
+	if n == 0 || isASCIIWhitespace(line[0]) {
+		return false
+	}
+	for i < n && !isASCIIWhitespace(line[i]) {
+		i++
+	}
+	if i+5 >= n || line[i] != ' ' || line[i+1] != 'v' {
+		return false
+	}
+	i += 2
+	verStart := i
+	for i < n && !isASCIIWhitespace(line[i]) {
+		i++
+	}
+	if i == verStart || i+4 >= n || line[i] != ' ' || line[i+1] != 'h' || line[i+2] != '1' || line[i+3] != ':' {
+		return false
+	}
+	i += 4
+	for ; i < n; i++ {
+		c := line[i]
+		ok := (c >= 'A' && c <= 'Z') ||
+			(c >= 'a' && c <= 'z') ||
+			(c >= '0' && c <= '9') ||
+			c == '+' || c == '/' || c == '='
+		if !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // ChangesCmd computes changed files between two git refs and writes named boolean outputs.

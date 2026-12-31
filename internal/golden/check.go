@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/blackbirdworks/toolkit/internal/proc"
 )
@@ -71,38 +73,118 @@ func (c *ManifestCmd) entries(ctx context.Context) (report, map[string]bool, err
 
 // match adds the problems of the entries and files to out and returns the recorded files.
 func match(root string, cfg config, m manifest, files []string, out *report) map[string]bool {
-	matched := make(map[string][]string)
-	recorded := make(map[string]bool)
-
-	for _, e := range m.Entries {
+	type entryResult struct {
+		firstHit   int
+		extraHits  []int
+		noRecorder bool
+	}
+	results := make([]entryResult, len(m.Entries))
+	addHit := func(res *entryResult, fi int) {
+		if res.firstHit < 0 {
+			res.firstHit = fi
+			return
+		}
+		res.extraHits = append(res.extraHits, fi)
+	}
+	evalOne := func(idx int) {
+		e := m.Entries[idx]
+		res := entryResult{firstHit: -1}
 		if e.recorded() && !isFile(under(root, filepath.Join(cfg.Recorders, e.Recorder))) {
-			out.add(kindNoRecorder, "", e.Path, fmt.Sprintf("%s: there is no recorder %s",
-				cfg.Manifest, filepath.ToSlash(filepath.Join(cfg.Recorders, e.Recorder))))
+			res.noRecorder = true
 		}
-		re, used := pattern(e.Path), false
-		for _, name := range files {
-			if !re.MatchString(name) {
-				continue
+		if !strings.ContainsRune(e.Path, '*') {
+			for fi, name := range files {
+				if name == e.Path {
+					res.firstHit = fi
+					break
+				}
 			}
-			used = true
-			matched[name] = append(matched[name], e.Path)
-			if e.recorded() {
-				recorded[name] = true
+		} else if !strings.Contains(e.Path, "**") {
+			for fi, name := range files {
+				if matchSingleStar(e.Path, name) {
+					addHit(&res, fi)
+				}
+			}
+		} else {
+			re := pattern(e.Path)
+			for fi, name := range files {
+				if re.MatchString(name) {
+					addHit(&res, fi)
+				}
 			}
 		}
-		if !used {
-			out.add(kindNoFile, "", e.Path, fmt.Sprintf("%s: %s matches no file", cfg.Manifest, e.Path))
+		results[idx] = res
+	}
+	if len(m.Entries) > 1 && len(files) > 32 {
+		workers := min(len(m.Entries), max(1, goruntime.GOMAXPROCS(0)))
+		jobs := make(chan int, len(m.Entries))
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					evalOne(idx)
+				}
+			}()
+		}
+		for idx := range m.Entries {
+			jobs <- idx
+		}
+		close(jobs)
+		wg.Wait()
+	} else {
+		for idx := range m.Entries {
+			evalOne(idx)
 		}
 	}
 
-	for _, name := range files {
-		switch entries := matched[name]; {
-		case len(entries) == 0:
+	hitCount := make([]int, len(files))
+	firstEntry := make([]int, len(files))
+	var multi map[int][]string
+	recorded := make(map[string]bool, len(files))
+	recordHit := func(idx int, e entry, fi int) {
+		switch hitCount[fi] {
+		case 0:
+			firstEntry[fi] = idx
+		case 1:
+			if multi == nil {
+				multi = make(map[int][]string)
+			}
+			multi[fi] = []string{m.Entries[firstEntry[fi]].Path, e.Path}
+		default:
+			multi[fi] = append(multi[fi], e.Path)
+		}
+		hitCount[fi]++
+		if e.recorded() {
+			recorded[files[fi]] = true
+		}
+	}
+	for idx, e := range m.Entries {
+		res := results[idx]
+		if res.noRecorder {
+			out.add(kindNoRecorder, "", e.Path, fmt.Sprintf("%s: there is no recorder %s",
+				cfg.Manifest, filepath.ToSlash(filepath.Join(cfg.Recorders, e.Recorder))))
+		}
+		if res.firstHit < 0 {
+			out.add(kindNoFile, "", e.Path, fmt.Sprintf("%s: %s matches no file", cfg.Manifest, e.Path))
+			continue
+		}
+		recordHit(idx, e, res.firstHit)
+		for _, fi := range res.extraHits {
+			recordHit(idx, e, fi)
+		}
+	}
+
+	for fi, name := range files {
+		switch hitCount[fi] {
+		case 0:
 			out.add(kindUnlisted, name, "", fmt.Sprintf("%s is not in %s: name its recorder, or say why it has none",
 				name, cfg.Manifest))
-		case len(entries) > 1:
+		case 1:
+		default:
 			out.add(kindAmbiguous, name, "", fmt.Sprintf("%s matches several entries of %s: %s",
-				name, cfg.Manifest, strings.Join(entries, ", ")))
+				name, cfg.Manifest, strings.Join(multi[fi], ", ")))
 		}
 	}
 	return recorded
@@ -190,6 +272,31 @@ func fixtures(ctx context.Context, root string, cfg config) ([]string, error) {
 	}
 	// An unmerged file is listed once for each index stage, one after the other.
 	return slices.Compact(files), nil
+}
+
+func matchSingleStar(glob, name string) bool {
+	gi, ni := 0, 0
+	starG, starN := -1, -1
+	for ni < len(name) {
+		switch {
+		case gi < len(glob) && glob[gi] == '*':
+			starG, starN = gi, ni
+			gi++
+		case gi < len(glob) && glob[gi] == name[ni]:
+			gi++
+			ni++
+		case starG >= 0 && name[starN] != '/':
+			starN++
+			ni = starN
+			gi = starG + 1
+		default:
+			return false
+		}
+	}
+	for gi < len(glob) && glob[gi] == '*' {
+		gi++
+	}
+	return gi == len(glob)
 }
 
 var stars = regexp.MustCompile(`\*\*|\*`)

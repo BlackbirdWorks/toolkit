@@ -11,9 +11,11 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/blackbirdworks/toolkit/internal/gha"
 	"github.com/blackbirdworks/toolkit/internal/runtime"
@@ -158,13 +160,57 @@ func ExpandProfilesWithFormat(inputs []string, format string) ([]string, error) 
 // ReadLCOVFiles parses one or more LCOV files and combines duplicate SF/DA records by summing hits.
 // Other LCOV records (TN, FN, FNDA, BRDA, etc.) are tolerated and ignored.
 func ReadLCOVFiles(paths []string) (map[string]map[int]uint64, error) {
-	files := make(map[string]map[int]uint64)
-	for _, p := range paths {
-		if err := parseOneLCOV(p, files); err != nil {
-			return nil, err
+	if len(paths) <= 1 {
+		files := make(map[string]map[int]uint64)
+		for _, p := range paths {
+			if err := parseOneLCOV(p, files); err != nil {
+				return nil, err
+			}
+		}
+		return files, nil
+	}
+	type result struct {
+		files map[string]map[int]uint64
+		err   error
+	}
+	results := make([]result, len(paths))
+	workers := min(len(paths), max(1, goruntime.GOMAXPROCS(0)))
+	jobs := make(chan int, len(paths))
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				local := make(map[string]map[int]uint64)
+				err := parseOneLCOV(paths[i], local)
+				results[i] = result{files: local, err: err}
+			}
+		}()
+	}
+	for i := range paths {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+
+	merged := make(map[string]map[int]uint64)
+	for _, r := range results {
+		if r.err != nil {
+			return nil, r.err
+		}
+		for sf, lines := range r.files {
+			dst := merged[sf]
+			if dst == nil {
+				merged[sf] = lines
+				continue
+			}
+			for ln, hits := range lines {
+				dst[ln] = addHits(dst[ln], hits)
+			}
 		}
 	}
-	return files, nil
+	return merged, nil
 }
 
 func parseOneLCOV(p string, files map[string]map[int]uint64) error {
@@ -207,12 +253,13 @@ func parseOneLCOV(p string, files map[string]map[int]uint64) error {
 			if current == nil {
 				continue
 			}
-			parts := strings.Split(value, ",")
-			if len(parts) < 2 {
+			lnStr, rest, ok := strings.Cut(value, ",")
+			if !ok {
 				return fmt.Errorf("parse lcov %s:%d: invalid DA record %q", p, lineNo, line)
 			}
-			ln, errLn := strconv.Atoi(strings.TrimSpace(parts[0]))
-			hits, errHits := strconv.ParseUint(strings.TrimSpace(parts[1]), 10, 64)
+			hitsStr, _, _ := strings.Cut(rest, ",")
+			ln, errLn := strconv.Atoi(strings.TrimSpace(lnStr))
+			hits, errHits := strconv.ParseUint(strings.TrimSpace(hitsStr), 10, 64)
 			if errLn != nil || errHits != nil || ln < 0 {
 				return fmt.Errorf("parse lcov %s:%d: invalid DA values %q", p, lineNo, line)
 			}
@@ -244,15 +291,21 @@ func WriteLCOV(w io.Writer, files map[string]map[int]uint64) error {
 	}
 	sort.Strings(names)
 
+	buf := make([]byte, 0, 128)
+	var nums []int
 	for _, name := range names {
 		lines := files[name]
 		if len(lines) == 0 {
 			continue
 		}
-		if _, err := fmt.Fprintf(bw, "SF:%s\n", name); err != nil {
+		buf = buf[:0]
+		buf = append(buf, "SF:"...)
+		buf = append(buf, name...)
+		buf = append(buf, '\n')
+		if _, err := bw.Write(buf); err != nil {
 			return err
 		}
-		nums := make([]int, 0, len(lines))
+		nums = nums[:0]
 		for ln := range lines {
 			nums = append(nums, ln)
 		}
@@ -263,11 +316,23 @@ func WriteLCOV(w io.Writer, files map[string]map[int]uint64) error {
 			if hits > 0 {
 				covered++
 			}
-			if _, err := fmt.Fprintf(bw, "DA:%d,%d\n", ln, hits); err != nil {
+			buf = buf[:0]
+			buf = append(buf, "DA:"...)
+			buf = strconv.AppendInt(buf, int64(ln), 10)
+			buf = append(buf, ',')
+			buf = strconv.AppendUint(buf, hits, 10)
+			buf = append(buf, '\n')
+			if _, err := bw.Write(buf); err != nil {
 				return err
 			}
 		}
-		if _, err := fmt.Fprintf(bw, "LF:%d\nLH:%d\nend_of_record\n", len(nums), covered); err != nil {
+		buf = buf[:0]
+		buf = append(buf, "LF:"...)
+		buf = strconv.AppendInt(buf, int64(len(nums)), 10)
+		buf = append(buf, "\nLH:"...)
+		buf = strconv.AppendInt(buf, int64(covered), 10)
+		buf = append(buf, "\nend_of_record\n"...)
+		if _, err := bw.Write(buf); err != nil {
 			return err
 		}
 	}

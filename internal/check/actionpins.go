@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	goruntime "runtime"
 	"strings"
+	"sync"
 
 	"go.yaml.in/yaml/v3"
 
@@ -34,7 +36,10 @@ func (c *ActionPinsCmd) Run(rt *runtime.Runtime) error {
 		paths = []string{".github"}
 	}
 	if c.Length != 40 && c.Length != 64 {
-		return &runtime.ExitError{Code: runtime.ExitUsage, Err: fmt.Errorf("--length must be 40 or 64 (got %d)", c.Length)}
+		return &runtime.ExitError{
+			Code: runtime.ExitUsage,
+			Err:  fmt.Errorf("--length must be 40 or 64 (got %d)", c.Length),
+		}
 	}
 	shaRe := sha40Re
 	if c.Length == 64 {
@@ -74,17 +79,23 @@ func (c *ActionPinsCmd) Run(rt *runtime.Runtime) error {
 		}
 	}
 
-	violations := 0
-	for _, fp := range files {
+	type fileResult struct {
+		msgs []string
+		err  error
+	}
+	results := make([]fileResult, len(files))
+	checkOne := func(fp string) fileResult {
 		data, err := os.ReadFile(fp)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", fp, err)
+			return fileResult{err: fmt.Errorf("read %s: %w", fp, err)}
 		}
 		var doc yaml.Node
 		if err := yaml.Unmarshal(data, &doc); err != nil {
-			return fmt.Errorf("parse %s: %w", fp, err)
+			return fileResult{err: fmt.Errorf("parse %s: %w", fp, err)}
 		}
-		refs := collectUsesRefs(&doc)
+		var refs []usesRef
+		appendUsesRefs(&doc, &refs)
+		var msgs []string
 		for _, ref := range refs {
 			if !shouldCheckActionRef(ref.value, lowerRepos) {
 				continue
@@ -93,9 +104,46 @@ func (c *ActionPinsCmd) Run(rt *runtime.Runtime) error {
 			if ok && shaRe.MatchString(rev) {
 				continue
 			}
+			msgs = append(
+				msgs,
+				fmt.Sprintf("line %d: %s is not pinned to a %d-hex commit", ref.line, ref.value, c.Length),
+			)
+		}
+		return fileResult{msgs: msgs}
+	}
+	if len(files) <= 1 {
+		for i, fp := range files {
+			results[i] = checkOne(fp)
+		}
+	} else {
+		workers := min(len(files), max(1, goruntime.GOMAXPROCS(0)))
+		jobs := make(chan int, len(files))
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					results[i] = checkOne(files[i])
+				}
+			}()
+		}
+		for i := range files {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
+
+	violations := 0
+	for i, res := range results {
+		if res.err != nil {
+			return res.err
+		}
+		slashPath := filepath.ToSlash(files[i])
+		for _, msg := range res.msgs {
 			violations++
-			msg := fmt.Sprintf("line %d: %s is not pinned to a %d-hex commit", ref.line, ref.value, c.Length)
-			gha.ErrorAnnotation(rt.Stderr, filepath.ToSlash(fp), msg)
+			gha.ErrorAnnotation(rt.Stderr, slashPath, msg)
 		}
 	}
 
@@ -115,27 +163,25 @@ type usesRef struct {
 	value string
 }
 
-func collectUsesRefs(node *yaml.Node) []usesRef {
+func appendUsesRefs(node *yaml.Node, out *[]usesRef) {
 	if node == nil {
-		return nil
+		return
 	}
-	var out []usesRef
 	switch node.Kind {
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(node.Content); i += 2 {
 			k, v := node.Content[i], node.Content[i+1]
 			if k.Kind == yaml.ScalarNode && k.Value == "uses" && v.Kind == yaml.ScalarNode {
-				out = append(out, usesRef{line: v.Line, value: strings.TrimSpace(v.Value)})
+				*out = append(*out, usesRef{line: v.Line, value: strings.TrimSpace(v.Value)})
 				continue
 			}
-			out = append(out, collectUsesRefs(v)...)
+			appendUsesRefs(v, out)
 		}
 	case yaml.DocumentNode, yaml.SequenceNode:
 		for _, child := range node.Content {
-			out = append(out, collectUsesRefs(child)...)
+			appendUsesRefs(child, out)
 		}
 	}
-	return out
 }
 
 func shouldCheckActionRef(ref string, filterRepos []string) bool {

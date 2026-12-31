@@ -8,8 +8,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/tools/cover"
@@ -167,7 +170,8 @@ func ToRepoPath(importFile string, mods map[string]string) (string, bool) {
 	}
 	best := ""
 	for mp := range mods {
-		if importFile == mp || strings.HasPrefix(importFile, mp+"/") {
+		if importFile == mp ||
+			(len(importFile) > len(mp) && importFile[len(mp)] == '/' && strings.HasPrefix(importFile, mp)) {
 			if len(mp) > len(best) {
 				best = mp
 			}
@@ -184,11 +188,107 @@ func ToRepoPath(importFile string, mods map[string]string) (string, bool) {
 	return dir + "/" + rel, true
 }
 
+type parsedProfileFile struct {
+	path     string
+	profiles []*cover.Profile
+	mode     string
+	err      error
+}
+
 func readProfiles(paths []string, mods map[string]string, strictMode bool) (*blockCounts, error) {
-	bc := &blockCounts{counts: make(map[Block]int64)}
-	for _, p := range paths {
-		if err := readOneProfile(p, mods, strictMode, bc); err != nil {
-			return nil, err
+	parsed := make([]parsedProfileFile, len(paths))
+	parseOne := func(i int) {
+		p := paths[i]
+		profs, err := cover.ParseProfiles(p)
+		if err != nil {
+			parsed[i] = parsedProfileFile{path: p, err: fmt.Errorf("parse profile %s: %w", p, err)}
+			return
+		}
+		var mode string
+		if len(profs) == 0 {
+			m, mErr := readProfileMode(p)
+			if mErr != nil {
+				parsed[i] = parsedProfileFile{path: p, err: mErr}
+				return
+			}
+			mode = m
+		}
+		parsed[i] = parsedProfileFile{path: p, profiles: profs, mode: mode}
+	}
+
+	if len(paths) <= 1 {
+		for i := range paths {
+			parseOne(i)
+		}
+	} else {
+		workers := min(len(paths), max(1, goruntime.GOMAXPROCS(0)))
+		jobs := make(chan int, len(paths))
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for range workers {
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					parseOne(i)
+				}
+			}()
+		}
+		for i := range paths {
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
+
+	estBlocks := 0
+	for i := range parsed {
+		for _, prof := range parsed[i].profiles {
+			estBlocks += len(prof.Blocks)
+		}
+	}
+	bc := &blockCounts{
+		counts: make(map[Block]int64, estBlocks),
+		keys:   make([]Block, 0, estBlocks),
+	}
+	for i := range parsed {
+		pf := &parsed[i]
+		if pf.err != nil {
+			return nil, pf.err
+		}
+		if len(pf.profiles) == 0 {
+			if pf.mode != "" {
+				if err := recordMode(bc, pf.path, pf.mode, strictMode); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		for _, prof := range pf.profiles {
+			if err := recordMode(bc, pf.path, prof.Mode, strictMode); err != nil {
+				return nil, err
+			}
+			fileName := prof.FileName
+			if mods != nil {
+				rel, ok := ToRepoPath(fileName, mods)
+				if !ok {
+					return nil, fmt.Errorf("%s: file outside known modules: %s", pf.path, fileName)
+				}
+				fileName = rel
+			}
+			for _, pb := range prof.Blocks {
+				blk := Block{
+					File:      fileName,
+					StartLine: pb.StartLine,
+					StartCol:  pb.StartCol,
+					EndLine:   pb.EndLine,
+					EndCol:    pb.EndCol,
+					NumStmts:  pb.NumStmt,
+				}
+				if _, exists := bc.counts[blk]; !exists {
+					bc.keys = append(bc.keys, blk)
+				}
+				bc.counts[blk] += int64(pb.Count)
+			}
 		}
 	}
 	if bc.mode == "" {
@@ -199,54 +299,6 @@ func readProfiles(paths []string, mods map[string]string, strictMode bool) (*blo
 	}
 	sortBlocks(bc.keys)
 	return bc, nil
-}
-
-func readOneProfile(path string, mods map[string]string, strictMode bool, bc *blockCounts) error {
-	profiles, err := cover.ParseProfiles(path)
-	if err != nil {
-		return fmt.Errorf("parse profile %s: %w", path, err)
-	}
-	if len(profiles) == 0 {
-		m, mErr := readProfileMode(path)
-		if mErr != nil {
-			return mErr
-		}
-		if m != "" {
-			if err := recordMode(bc, path, m, strictMode); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	for _, prof := range profiles {
-		if err := recordMode(bc, path, prof.Mode, strictMode); err != nil {
-			return err
-		}
-		fileName := prof.FileName
-		if mods != nil {
-			rel, ok := ToRepoPath(fileName, mods)
-			if !ok {
-				return fmt.Errorf("%s: file outside known modules: %s", path, fileName)
-			}
-			fileName = rel
-		}
-		for _, pb := range prof.Blocks {
-			blk := Block{
-				File:      fileName,
-				StartLine: pb.StartLine,
-				StartCol:  pb.StartCol,
-				EndLine:   pb.EndLine,
-				EndCol:    pb.EndCol,
-				NumStmts:  pb.NumStmt,
-			}
-			if _, exists := bc.counts[blk]; !exists {
-				bc.keys = append(bc.keys, blk)
-			}
-			bc.counts[blk] += int64(pb.Count)
-		}
-	}
-	return nil
 }
 
 func recordMode(bc *blockCounts, path, mode string, strictMode bool) error {
@@ -299,9 +351,19 @@ func sortBlocks(blocks []Block) {
 	})
 }
 
-func writeMergedProfile(w io.Writer, mode string, bc *blockCounts, prefixDotSlash bool, keep map[string]struct{}) error {
+func writeMergedProfile(
+	w io.Writer,
+	mode string,
+	bc *blockCounts,
+	prefixDotSlash bool,
+	keep map[string]struct{},
+) error {
 	bw := bufio.NewWriter(w)
-	if _, err := fmt.Fprintf(bw, "mode: %s\n", mode); err != nil {
+	buf := make([]byte, 0, 128)
+	buf = append(buf, "mode: "...)
+	buf = append(buf, mode...)
+	buf = append(buf, '\n')
+	if _, err := bw.Write(buf); err != nil {
 		return err
 	}
 	for _, blk := range bc.keys {
@@ -310,15 +372,25 @@ func writeMergedProfile(w io.Writer, mode string, bc *blockCounts, prefixDotSlas
 				continue
 			}
 		}
-		name := blk.File
-		if prefixDotSlash && !strings.HasPrefix(name, "./") {
-			name = "./" + name
+		buf = buf[:0]
+		if prefixDotSlash && !strings.HasPrefix(blk.File, "./") {
+			buf = append(buf, "./"...)
 		}
-		if _, err := fmt.Fprintf(
-			bw,
-			"%s:%d.%d,%d.%d %d %d\n",
-			name, blk.StartLine, blk.StartCol, blk.EndLine, blk.EndCol, blk.NumStmts, bc.counts[blk],
-		); err != nil {
+		buf = append(buf, blk.File...)
+		buf = append(buf, ':')
+		buf = strconv.AppendInt(buf, int64(blk.StartLine), 10)
+		buf = append(buf, '.')
+		buf = strconv.AppendInt(buf, int64(blk.StartCol), 10)
+		buf = append(buf, ',')
+		buf = strconv.AppendInt(buf, int64(blk.EndLine), 10)
+		buf = append(buf, '.')
+		buf = strconv.AppendInt(buf, int64(blk.EndCol), 10)
+		buf = append(buf, ' ')
+		buf = strconv.AppendInt(buf, int64(blk.NumStmts), 10)
+		buf = append(buf, ' ')
+		buf = strconv.AppendInt(buf, bc.counts[blk], 10)
+		buf = append(buf, '\n')
+		if _, err := bw.Write(buf); err != nil {
 			return err
 		}
 	}

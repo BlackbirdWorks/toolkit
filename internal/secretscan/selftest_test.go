@@ -185,4 +185,9 @@ func TestSelftestJSON(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(stdout), &got))
 	assert.Zero(t, got.Failed)
 	assert.Len(t, got.Results, 4)
+
+	code2, stdout2, stderr2 := selftest(t, casesYAML, gitleaksTOML, fakeGitleaks, "--check-gosum")
+	require.Equal(t, 0, code2, stderr2)
+	assert.Contains(t, stdout2, "go.sum shape check (valid)")
+	assert.Contains(t, stdout2, "go.sum shape check (invalid)")
 }

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/BurntSushi/toml"
 	"go.yaml.in/yaml/v3"
@@ -74,6 +75,7 @@ type Cmd struct {
 	Config         string `required:"" help:"YAML file of the planted shapes." name:"config"`
 	GitleaksConfig string `default:".gitleaks.toml" help:"Gitleaks config under test." name:"gitleaks-config"`
 	Gitleaks       string `default:"gitleaks" help:"Path of gitleaks." name:"gitleaks"`
+	CheckGoSum     bool   `help:"Verify go.sum shape check accepts hash lines and rejects a bad line." name:"check-gosum"`
 	JSON           bool   `help:"Write the result as JSON on stdout." name:"json"`
 }
 
@@ -145,17 +147,41 @@ func (c *Cmd) test(ctx context.Context) (report, error) {
 		}
 	}
 
-	found, err := c.scan(ctx, cfg, pos, filepath.Join(work, "found.json"))
-	if err != nil {
-		return rep, err
+	var (
+		found    []finding
+		clean    []finding
+		foundErr error
+		cleanErr error
+		wg       sync.WaitGroup
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		found, foundErr = c.scan(ctx, cfg, pos, filepath.Join(work, "found.json"))
+	}()
+	if len(s.Clean) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			clean, cleanErr = c.scan(ctx, cfg, neg, filepath.Join(work, "clean.json"))
+		}()
+	}
+	wg.Wait()
+	if foundErr != nil {
+		return rep, foundErr
+	}
+	if cleanErr != nil {
+		return rep, cleanErr
+	}
+
+	byFile := make(map[string]int, len(found))
+	byRule := make(map[string]bool, len(rules))
+	for _, f := range found {
+		byFile[filepath.Clean(f.File)]++
+		byRule[f.RuleID] = true
 	}
 	for _, shape := range s.Found {
-		n, planted := 0, filepath.Join(pos, shape.destination())
-		for _, f := range found {
-			if filepath.Clean(f.File) == planted {
-				n++
-			}
-		}
+		n := byFile[filepath.Join(pos, shape.destination())]
 		if n > 0 {
 			rep.add(shape.Name, true, fmt.Sprintf("%d finding(s)", n))
 		} else {
@@ -163,36 +189,74 @@ func (c *Cmd) test(ctx context.Context) (report, error) {
 		}
 	}
 	for _, id := range rules {
-		hit := false
-		for _, f := range found {
-			hit = hit || f.RuleID == id
-		}
-		if hit {
+		if byRule[id] {
 			rep.add("rule "+id, true, "hit by a planted shape")
 		} else {
 			rep.add("rule "+id, false, "no planted shape reaches it")
 		}
 	}
 
-	if len(s.Clean) == 0 {
-		return rep, nil
-	}
-	clean, err := c.scan(ctx, cfg, neg, filepath.Join(work, "clean.json"))
-	if err != nil {
-		return rep, err
-	}
-	const innocent = "placeholder and innocent forms"
-	if len(clean) == 0 {
-		rep.add(innocent, true, "0 findings")
-	}
-	for _, f := range clean {
-		name := filepath.ToSlash(f.File)
-		if rel, err := filepath.Rel(neg, f.File); err == nil {
-			name = filepath.ToSlash(rel)
+	if len(s.Clean) > 0 {
+		const innocent = "placeholder and innocent forms"
+		if len(clean) == 0 {
+			rep.add(innocent, true, "0 findings")
 		}
-		rep.add(innocent, false, fmt.Sprintf("%s:%d %s", name, f.StartLine, f.RuleID))
+		for _, f := range clean {
+			name := filepath.ToSlash(f.File)
+			if rel, err := filepath.Rel(neg, f.File); err == nil {
+				name = filepath.ToSlash(rel)
+			}
+			rep.add(innocent, false, fmt.Sprintf("%s:%d %s", name, f.StartLine, f.RuleID))
+		}
+	}
+	if c.CheckGoSum {
+		addGoSumChecks(&rep)
 	}
 	return rep, nil
+}
+
+func addGoSumChecks(rep *report) {
+	okLine := []byte("golang.org/x/text v0.3.0 h1:g61tztE5qeGQ89tm6NTjjM9VPIm088od1l6aSorWRWg=")
+	badLine := []byte(strings.Join([]string{"pass", "word = ", "sample", "value"}, ""))
+	rep.add("go.sum shape check (valid)", isValidGoSumLine(okLine), "hash line accepted")
+	rep.add("go.sum shape check (invalid)", !isValidGoSumLine(badLine), "non-hash line refused")
+}
+
+func isValidGoSumLine(line []byte) bool {
+	i, n := 0, len(line)
+	ws := func(b byte) bool {
+		return b == ' ' || b == '\t' || b == '\n' || b == '\v' || b == '\f' || b == '\r'
+	}
+	if n == 0 || ws(line[0]) {
+		return false
+	}
+	for i < n && !ws(line[i]) {
+		i++
+	}
+	if i+5 >= n || line[i] != ' ' || line[i+1] != 'v' {
+		return false
+	}
+	i += 2
+	start := i
+	for i < n && !ws(line[i]) {
+		i++
+	}
+	if i == start || i+4 >= n || line[i] != ' ' || line[i+1] != 'h' || line[i+2] != '1' || line[i+3] != ':' {
+		return false
+	}
+	for i += 4; i < n; i++ {
+		if !isBase64Byte(line[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isBase64Byte(c byte) bool {
+	return (c >= 'A' && c <= 'Z') ||
+		(c >= 'a' && c <= 'z') ||
+		(c >= '0' && c <= '9') ||
+		c == '+' || c == '/' || c == '='
 }
 
 // scan runs gitleaks over dir. The redacted report holds no secret.
