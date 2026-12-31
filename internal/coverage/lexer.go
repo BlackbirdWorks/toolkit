@@ -94,7 +94,7 @@ func scanCodeLinesBytes(path string, src []byte) lineSet {
 	var s scanner.Scanner
 	s.Init(file, src, nil, 0)
 
-	lines := lineSet{dense: make([]bool, file.LineCount()+2)}
+	lines := lineSet{dense: make([]bool, bytes.Count(src, []byte{'\n'})+2)}
 	for {
 		pos, tok, lit := s.Scan()
 		if tok == token.EOF {

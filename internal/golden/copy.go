@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"sync"
 	"unicode"
@@ -588,6 +589,13 @@ func checkDestinations(cfg copyConfig) error {
 	// A destination inside another cannot be written: one would have to be both a file and a folder.
 	// The config order decides which pair is reported.
 	outs, keys = append(outs, cfg.Manifest), append(keys, foldCase(cfg.Manifest))
+	// No output may overwrite repository metadata.
+	gitDir := foldCase(".git")
+	for i, key := range keys {
+		if slices.Contains(strings.Split(key, "/"), gitDir) {
+			return fmt.Errorf("destination path %q has a .git component", outs[i])
+		}
+	}
 	for i, out := range outs {
 		for dir := path.Dir(keys[i]); dir != "."; dir = path.Dir(dir) {
 			if outer, ok := seen[dir]; ok {
@@ -819,8 +827,9 @@ func (t *copyTxn) stage(relPath string, data []byte, mode os.FileMode) error {
 }
 
 // TempName returns the seq-th temporary name that this process tries for a file staged beside relPath.
+// It does not hold the name of relPath, which may already be as long as a name can be.
 func TempName(relPath string, seq int) string {
-	return path.Join(path.Dir(relPath), fmt.Sprintf(".%s.tmp-%d-%d", path.Base(relPath), os.Getpid(), seq))
+	return path.Join(path.Dir(relPath), fmt.Sprintf(".tk-%d-%d.tmp", os.Getpid(), seq))
 }
 
 // createTemp creates a new temporary file beside relPath. It passes over each name that is a configured

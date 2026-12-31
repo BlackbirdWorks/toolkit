@@ -292,7 +292,7 @@ func TestGoldenCopyClosedStdout(t *testing.T) {
 			manifest, err := os.ReadFile(filepath.Join(dst, "out", "SOURCE.json"))
 			require.NoError(t, err)
 			assert.Contains(t, string(manifest), "example/source")
-			staged, err := filepath.Glob(filepath.Join(dst, "out", ".*.tmp-*"))
+			staged, err := filepath.Glob(filepath.Join(dst, "out", ".tk-*.tmp"))
 			require.NoError(t, err)
 			assert.Empty(t, staged)
 		})

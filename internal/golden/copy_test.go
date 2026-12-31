@@ -51,15 +51,16 @@ func runGoldenCopy(args ...string) (int, string, string) {
 	return code, stdout.String(), stderr.String()
 }
 
-// onceStaged is a context that calls then, and returns its result, from the moment a file matches pattern.
+// onceStaged is a context that calls then, and returns its result, from the moment files files match pattern.
 type onceStaged struct {
 	context.Context
 	pattern string
+	files   int
 	then    func() error
 }
 
 func (c onceStaged) Err() error {
-	if staged, _ := filepath.Glob(c.pattern); len(staged) > 0 {
+	if staged, _ := filepath.Glob(c.pattern); len(staged) >= max(c.files, 1) {
 		return c.then()
 	}
 	return c.Context.Err()
@@ -107,7 +108,7 @@ func TestGoldenCopy(t *testing.T) {
 		writes := 0
 		stdout := writerFunc(func([]byte) (int, error) {
 			writes++
-			staged, err := filepath.Glob(filepath.Join(dst, "copied", ".*.tmp-*"))
+			staged, err := filepath.Glob(filepath.Join(dst, "copied", ".tk-*.tmp"))
 			assert.NoError(t, err)
 			assert.Empty(t, staged)
 			assert.FileExists(t, filepath.Join(dst, "copied/bootstrap.yaml"))
@@ -351,7 +352,7 @@ func TestGoldenCopy(t *testing.T) {
 			{
 				name: "cancelled after the first file is staged",
 				ctx: func(t *testing.T, dst string) context.Context {
-					pattern := filepath.Join(dst, "copied", ".*.tmp-*")
+					pattern := filepath.Join(dst, "copied", ".tk-*.tmp")
 					return onceStaged{Context: t.Context(), pattern: pattern, then: cancel}
 				},
 				wantErr: "golden copy cancelled, nothing was written: context canceled",
@@ -359,8 +360,9 @@ func TestGoldenCopy(t *testing.T) {
 			{
 				name: "cancelled after the manifest is staged",
 				ctx: func(t *testing.T, dst string) context.Context {
-					pattern := filepath.Join(dst, "copied", ".SOURCE.json.tmp-*")
-					return onceStaged{Context: t.Context(), pattern: pattern, then: cancel}
+					// z.yaml, bootstrap.yaml and the manifest; the third file is in another folder.
+					pattern := filepath.Join(dst, "copied", ".tk-*.tmp")
+					return onceStaged{Context: t.Context(), pattern: pattern, files: 3, then: cancel}
 				},
 				wantErr: "golden copy cancelled, nothing was written: context canceled",
 			},
@@ -414,6 +416,7 @@ func TestGoldenCopy(t *testing.T) {
 			existing string // a file that no config names, left as it is
 		}{
 			{name: "the first temporary name is a destination", to: path.Base(first)},
+			{name: "a destination name as long as a name can be", to: strings.Repeat("n", 250)},
 			{name: "the first temporary name is on disk", to: "bootstrap.yaml", existing: first},
 		}
 		for _, tc := range cases {
@@ -459,7 +462,8 @@ func TestGoldenCopy(t *testing.T) {
 		var block sync.Once
 		ctx := onceStaged{
 			Context: t.Context(),
-			pattern: filepath.Join(dst, "copied", ".SOURCE.json.tmp-*"),
+			pattern: filepath.Join(dst, "copied", ".tk-*.tmp"),
+			files:   3, // z.yaml, bootstrap.yaml and the manifest; the third file is in another folder
 			then: func() error {
 				block.Do(func() { writeCopyFile(t, dst, "copied/bootstrap.yaml/keep", "x\n") })
 				return t.Context().Err()
@@ -884,6 +888,26 @@ func TestGoldenCopy(t *testing.T) {
 				name: "two ASCII destinations",
 				yaml: "repository: r\nsourceSubdir: suites\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: z.yaml\n    to: one\n" +
 					"  - from: bootstrap.yaml\n    to: two\n",
+			},
+			{
+				name:    "a file in .git",
+				yaml:    "repository: r\ntargetDir: .git\nmanifest: m.json\nfiles:\n  - from: a\n    to: HEAD\n",
+				wantErr: `destination path ".git/HEAD" has a .git component`,
+			},
+			{
+				name:    "a file in a nested .git",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: a\n    to: sub/.git/config\n",
+				wantErr: `destination path "d/sub/.git/config" has a .git component`,
+			},
+			{
+				name:    "a manifest in .git of another case",
+				yaml:    "repository: r\ntargetDir: d\nmanifest: .GIT/x\nfiles:\n  - from: a\n",
+				wantErr: `destination path ".GIT/x" has a .git component`,
+			},
+			{
+				name: "names that only look like .git",
+				yaml: "repository: r\nsourceSubdir: suites\ntargetDir: d\nmanifest: m.json\nfiles:\n  - from: z.yaml\n" +
+					"    to: .github/x\n  - from: bootstrap.yaml\n    to: a.git/x\n",
 			},
 			{
 				name:    "escaping file from",
